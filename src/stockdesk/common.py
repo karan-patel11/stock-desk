@@ -38,7 +38,8 @@ EVIDENCE_FIELDS = (
 )
 # Source tiers, strongest first. T1 = regulatory filings (SEC), T2 = market data (yfinance), T3/T4 = news
 # outlets (see config/source_tiers.json). The rest are weaker than any T tier and never count as support.
-SOURCE_TIERS = ("T1", "T2", "T3", "T4", "company_statement", "unrated", "excluded")
+# user_supplied = a number the user typed (FR-19): it can be discussed, never be a proof or raise confidence.
+SOURCE_TIERS = ("T1", "T2", "T3", "T4", "company_statement", "unrated", "user_supplied", "excluded")
 _TIER_RANK = {tier: rank for rank, tier in enumerate(SOURCE_TIERS)}
 RUN_RE = re.compile(r"^r-\d{8}-\d{2,}$")
 EVIDENCE_ID_RE = re.compile(r"^E(\d+)$")
