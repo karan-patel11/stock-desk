@@ -100,6 +100,57 @@ def resolve_cik(ticker: str) -> tuple[str, str]:
     raise ToolError("no_data", f"{ticker} is not in the SEC ticker map")
 
 
+def sector_ranges(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """The sic_ranges of config/sector_etf.json, checked: integer bounds, min <= max, an ETF, no overlaps."""
+    rules = cfg.get("sic_ranges") or []
+    if not isinstance(rules, list):
+        raise ToolError("bad_input", "config/sector_etf.json: sic_ranges must be a list")
+    checked = []
+    for rule in rules:
+        if (not isinstance(rule, dict) or not isinstance(rule.get("min"), int) or not isinstance(rule.get("max"), int)
+                or rule["min"] > rule["max"] or not str(rule.get("etf") or "").strip()):
+            raise ToolError("bad_input", f"config/sector_etf.json: bad sic_ranges entry {rule!r}"[:300])
+        checked.append(rule)
+    checked.sort(key=lambda r: r["min"])
+    for before, after in zip(checked, checked[1:]):
+        if after["min"] <= before["max"]:
+            raise ToolError("bad_input", f"config/sector_etf.json: SIC ranges {before['min']}-{before['max']} and "
+                                         f"{after['min']}-{after['max']} overlap")
+    return checked
+
+
+def sector_benchmark(ticker: str, sic: int | str | None) -> tuple[str, str] | None:
+    """(ETF, how it was chosen) from config/sector_etf.json (DECISIONS A25): the ticker's override first, then the
+    SIC range holding `sic`. None when neither applies: the caller fails closed ("no sector benchmark")."""
+    cfg = common.load_config("sector_etf.json")
+    etf = (cfg.get("overrides") or {}).get(ticker)
+    if etf:
+        return str(etf).strip().upper(), f"config/sector_etf.json overrides[{ticker}]"
+    rules = sector_ranges(cfg)
+    try:
+        code = int(sic) if sic not in (None, "") else None
+    except (TypeError, ValueError):
+        code = None
+    if code is None:
+        return None
+    for rule in rules:
+        if rule["min"] <= code <= rule["max"]:
+            return (str(rule["etf"]).strip().upper(),
+                    f"config/sector_etf.json sic_ranges {rule['min']}-{rule['max']} ({rule.get('label', '')}) for SIC {code}")
+    return None
+
+
+def company_sic(ticker: str) -> int | None:
+    """The SIC code in the ticker's SEC submissions (the same cached document move.py reads), or None."""
+    cik, _name = resolve_cik(ticker)
+    result = common.http_get(SUBMISSIONS_URL.format(cik=cik), sec=True, min_interval=SEC_INTERVAL, ttl=3600)
+    sic = _json(result.text, "SEC submissions").get("sic")
+    try:
+        return int(sic) if sic not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
 def extract_facts(us_gaap: dict[str, Any], tag: str, sec_unit: str) -> list[Fact]:
     node = us_gaap.get(tag)
     if not node:
@@ -279,20 +330,17 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
         peers = []
         unavailable.append({"metric": "peers", "reason": f"no peers configured for {ticker} in config/peers.json"})
 
-    etf_cfg = common.load_config("sector_etf.json")
-    etf = (etf_cfg.get("overrides") or {}).get(ticker)
-    if not etf and sic:
-        for rule in etf_cfg.get("sic_ranges") or []:
-            if rule["min"] <= int(sic) <= rule["max"]:
-                etf = rule["etf"]
-                break
+    found = sector_benchmark(ticker, sic)
+    etf = found[0] if found else None
     etf_id = None
-    if etf:
-        etf_id = record(f"Sector ETF, {ticker}", etf, "ticker", retrieved_at[:10], "config/sector_etf.json (curated)",
-                        "config/sector_etf.json", f"overrides[{ticker}]", when=retrieved_at,
+    if found:
+        etf_id = record(f"Sector ETF, {ticker}", found[0], "ticker", retrieved_at[:10], "config/sector_etf.json (curated)",
+                        "config/sector_etf.json", found[1], when=retrieved_at,
                         tier="unrated")  # our curated config, not an SEC fact
     else:
-        unavailable.append({"metric": "sector_etf", "reason": f"no ETF mapping for {ticker}; pass --etf to precedent.py"})
+        unavailable.append({"metric": "sector_etf",
+                            "reason": f"no sector benchmark for {ticker}: SIC {sic or 'unknown'} is not mapped in "
+                                      "config/sector_etf.json (DECISIONS A25)"})
 
     # ---- quarterly facts ----
     collected: dict[str, dict[str, Period]] = {}

@@ -137,7 +137,32 @@ def test_sic_peers_and_sector_etf(sec, run_id, _isolated_home):
     assert data["sic"] == "3021" and data["fiscal_year_end"] == "0531"
     assert common.read_evidence(run_id, data["sic_id"])["value"] == 3021
     assert data["peers"] == [] and any(u["metric"] == "peers" for u in data["unavailable"])
-    assert data["sector_etf"] is None and any(u["metric"] == "sector_etf" for u in data["unavailable"])
+    assert data["sector_etf"] == "XLB"                       # A25: SIC 3021 falls in the 3000-3099 range
+    etf = common.read_evidence(run_id, data["sector_etf_id"])
+    assert "sic_ranges 3000-3099" in etf["locator"] and "SIC 3021" in etf["locator"] and etf["source_tier"] == "unrated"
+
+
+def test_an_unmapped_sic_is_no_sector_benchmark(sec, run_id, _isolated_home):
+    (_isolated_home / "config" / "sector_etf.json").write_text(json.dumps({"overrides": {}, "sic_ranges": [
+        {"min": 100, "max": 999, "etf": "XLP"}]}))
+    _, _, data = run_fund(run_id)
+    assert data["sector_etf"] is None
+    assert any(u["metric"] == "sector_etf" and "no sector benchmark" in u["reason"] for u in data["unavailable"])
+
+
+@pytest.mark.parametrize("ranges", [[{"min": 10, "max": 20, "etf": "A"}, {"min": 20, "max": 30, "etf": "B"}],
+                                    [{"min": 30, "max": 20, "etf": "A"}], [{"min": "1", "max": 2, "etf": "A"}]])
+def test_bad_sic_ranges_are_refused(_isolated_home, ranges):
+    (_isolated_home / "config" / "sector_etf.json").write_text(json.dumps({"overrides": {}, "sic_ranges": ranges}))
+    with pytest.raises(common.ToolError) as err:
+        fund.sector_benchmark("ZZZZ", 25)
+    assert err.value.code == "bad_input"
+
+
+def test_bundled_sic_table_maps_the_live_checked_companies():
+    ranges = fund.sector_ranges(json.loads(common.bundled("config", "sector_etf.json").read_text()))
+    pick = lambda sic: next(r["etf"] for r in ranges if r["min"] <= sic <= r["max"])
+    assert (pick(6021), pick(2911), pick(3571), pick(7372)) == ("XLF", "XLE", "XLK", "XLK")   # JPM, XOM, AAPL, MSFT
 
 
 def test_configured_peers_and_etf_are_returned_with_evidence(sec, run_id, _isolated_home):

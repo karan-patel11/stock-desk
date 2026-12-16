@@ -1,8 +1,393 @@
 {
-  "_note": "Per-ticker overrides first, then optional SIC ranges. SIC does not map cleanly to sectors, so ranges are empty on purpose: an unmapped ticker fails closed and the chief passes --etf explicitly.",
-  "overrides": {
-    "NKE": "XLY", "AAPL": "XLK", "MSFT": "XLK", "TSLA": "XLY", "KO": "XLP",
-    "PG": "XLP", "DIS": "XLC", "HD": "XLY", "WMT": "XLP", "COST": "XLP"
+ "_note": "DECISIONS A25. Per-ticker overrides first, then the company's SEC SIC code through sic_ranges (Select Sector SPDR ETFs). An unmapped ticker fails closed as 'no sector benchmark', never SPY. SIC codes 9995 and 9999 (non-operating, unclassified) are left out on purpose.",
+ "_review": "Ranges written by Claude (DOJI build) on 15 Dec 2026 from the SIC manual's major groups; the method is Karan's decision (A25), the table awaits his review. Overrides GOOGL, GOOG and META were added because their SIC (7370) would give XLK, not XLC.",
+ "overrides": {
+  "NKE": "XLY",
+  "AAPL": "XLK",
+  "MSFT": "XLK",
+  "TSLA": "XLY",
+  "KO": "XLP",
+  "PG": "XLP",
+  "DIS": "XLC",
+  "HD": "XLY",
+  "WMT": "XLP",
+  "COST": "XLP",
+  "GOOGL": "XLC",
+  "GOOG": "XLC",
+  "META": "XLC"
+ },
+ "sic_ranges": [
+  {
+   "min": 100,
+   "max": 999,
+   "etf": "XLP",
+   "label": "Agriculture, forestry, fishing"
   },
-  "sic_ranges": []
+  {
+   "min": 1000,
+   "max": 1199,
+   "etf": "XLB",
+   "label": "Metal mining"
+  },
+  {
+   "min": 1200,
+   "max": 1399,
+   "etf": "XLE",
+   "label": "Coal mining; oil and gas extraction"
+  },
+  {
+   "min": 1400,
+   "max": 1499,
+   "etf": "XLB",
+   "label": "Nonmetallic minerals"
+  },
+  {
+   "min": 1500,
+   "max": 1799,
+   "etf": "XLI",
+   "label": "Construction"
+  },
+  {
+   "min": 2000,
+   "max": 2199,
+   "etf": "XLP",
+   "label": "Food and tobacco"
+  },
+  {
+   "min": 2200,
+   "max": 2399,
+   "etf": "XLY",
+   "label": "Textiles and apparel"
+  },
+  {
+   "min": 2400,
+   "max": 2499,
+   "etf": "XLB",
+   "label": "Lumber and wood"
+  },
+  {
+   "min": 2500,
+   "max": 2599,
+   "etf": "XLY",
+   "label": "Furniture and fixtures"
+  },
+  {
+   "min": 2600,
+   "max": 2699,
+   "etf": "XLB",
+   "label": "Paper"
+  },
+  {
+   "min": 2700,
+   "max": 2799,
+   "etf": "XLC",
+   "label": "Printing and publishing"
+  },
+  {
+   "min": 2800,
+   "max": 2829,
+   "etf": "XLB",
+   "label": "Chemicals and plastics materials"
+  },
+  {
+   "min": 2830,
+   "max": 2839,
+   "etf": "XLV",
+   "label": "Drugs"
+  },
+  {
+   "min": 2840,
+   "max": 2844,
+   "etf": "XLP",
+   "label": "Soaps, cleaners, cosmetics"
+  },
+  {
+   "min": 2845,
+   "max": 2899,
+   "etf": "XLB",
+   "label": "Other chemicals"
+  },
+  {
+   "min": 2900,
+   "max": 2999,
+   "etf": "XLE",
+   "label": "Petroleum refining"
+  },
+  {
+   "min": 3000,
+   "max": 3099,
+   "etf": "XLB",
+   "label": "Rubber and plastics products"
+  },
+  {
+   "min": 3100,
+   "max": 3199,
+   "etf": "XLY",
+   "label": "Leather and footwear"
+  },
+  {
+   "min": 3200,
+   "max": 3399,
+   "etf": "XLB",
+   "label": "Stone, glass, primary metals"
+  },
+  {
+   "min": 3400,
+   "max": 3569,
+   "etf": "XLI",
+   "label": "Fabricated metal; industrial machinery"
+  },
+  {
+   "min": 3570,
+   "max": 3579,
+   "etf": "XLK",
+   "label": "Computer and office equipment"
+  },
+  {
+   "min": 3580,
+   "max": 3629,
+   "etf": "XLI",
+   "label": "Service machinery; electrical equipment"
+  },
+  {
+   "min": 3630,
+   "max": 3639,
+   "etf": "XLY",
+   "label": "Household appliances"
+  },
+  {
+   "min": 3640,
+   "max": 3649,
+   "etf": "XLI",
+   "label": "Lighting and wiring"
+  },
+  {
+   "min": 3650,
+   "max": 3659,
+   "etf": "XLY",
+   "label": "Household audio and video"
+  },
+  {
+   "min": 3660,
+   "max": 3699,
+   "etf": "XLK",
+   "label": "Communications equipment, semiconductors, electronic components"
+  },
+  {
+   "min": 3700,
+   "max": 3716,
+   "etf": "XLY",
+   "label": "Motor vehicles and parts"
+  },
+  {
+   "min": 3717,
+   "max": 3799,
+   "etf": "XLI",
+   "label": "Aircraft, ships, railroad and other transport equipment"
+  },
+  {
+   "min": 3800,
+   "max": 3819,
+   "etf": "XLI",
+   "label": "Search, navigation and guidance equipment"
+  },
+  {
+   "min": 3820,
+   "max": 3825,
+   "etf": "XLK",
+   "label": "Measuring and controlling instruments"
+  },
+  {
+   "min": 3826,
+   "max": 3826,
+   "etf": "XLV",
+   "label": "Laboratory analytical instruments"
+  },
+  {
+   "min": 3827,
+   "max": 3839,
+   "etf": "XLK",
+   "label": "Optical and other instruments"
+  },
+  {
+   "min": 3840,
+   "max": 3859,
+   "etf": "XLV",
+   "label": "Medical and ophthalmic instruments"
+  },
+  {
+   "min": 3860,
+   "max": 3899,
+   "etf": "XLY",
+   "label": "Photographic equipment, watches"
+  },
+  {
+   "min": 3900,
+   "max": 3999,
+   "etf": "XLY",
+   "label": "Miscellaneous manufacturing"
+  },
+  {
+   "min": 4000,
+   "max": 4799,
+   "etf": "XLI",
+   "label": "Transportation"
+  },
+  {
+   "min": 4800,
+   "max": 4899,
+   "etf": "XLC",
+   "label": "Communications"
+  },
+  {
+   "min": 4900,
+   "max": 4999,
+   "etf": "XLU",
+   "label": "Utilities"
+  },
+  {
+   "min": 5000,
+   "max": 5099,
+   "etf": "XLI",
+   "label": "Wholesale, durable goods"
+  },
+  {
+   "min": 5100,
+   "max": 5121,
+   "etf": "XLP",
+   "label": "Wholesale, nondurable goods"
+  },
+  {
+   "min": 5122,
+   "max": 5122,
+   "etf": "XLV",
+   "label": "Wholesale, drugs"
+  },
+  {
+   "min": 5123,
+   "max": 5169,
+   "etf": "XLP",
+   "label": "Wholesale, nondurable goods"
+  },
+  {
+   "min": 5170,
+   "max": 5179,
+   "etf": "XLE",
+   "label": "Wholesale, petroleum products"
+  },
+  {
+   "min": 5180,
+   "max": 5199,
+   "etf": "XLP",
+   "label": "Wholesale, nondurable goods"
+  },
+  {
+   "min": 5200,
+   "max": 5399,
+   "etf": "XLY",
+   "label": "Building materials and general merchandise stores"
+  },
+  {
+   "min": 5400,
+   "max": 5499,
+   "etf": "XLP",
+   "label": "Food stores"
+  },
+  {
+   "min": 5500,
+   "max": 5899,
+   "etf": "XLY",
+   "label": "Auto dealers, apparel and furniture stores, restaurants"
+  },
+  {
+   "min": 5900,
+   "max": 5912,
+   "etf": "XLP",
+   "label": "Drug stores"
+  },
+  {
+   "min": 5913,
+   "max": 5999,
+   "etf": "XLY",
+   "label": "Miscellaneous and catalog retail"
+  },
+  {
+   "min": 6000,
+   "max": 6499,
+   "etf": "XLF",
+   "label": "Banks, credit, brokers, insurance"
+  },
+  {
+   "min": 6500,
+   "max": 6599,
+   "etf": "XLRE",
+   "label": "Real estate"
+  },
+  {
+   "min": 6700,
+   "max": 6797,
+   "etf": "XLF",
+   "label": "Holding and investment offices"
+  },
+  {
+   "min": 6798,
+   "max": 6798,
+   "etf": "XLRE",
+   "label": "Real estate investment trusts"
+  },
+  {
+   "min": 6799,
+   "max": 6799,
+   "etf": "XLF",
+   "label": "Investors, not elsewhere classified"
+  },
+  {
+   "min": 7000,
+   "max": 7299,
+   "etf": "XLY",
+   "label": "Hotels and personal services"
+  },
+  {
+   "min": 7300,
+   "max": 7369,
+   "etf": "XLI",
+   "label": "Business services"
+  },
+  {
+   "min": 7370,
+   "max": 7379,
+   "etf": "XLK",
+   "label": "Computer programming, software, data processing"
+  },
+  {
+   "min": 7380,
+   "max": 7799,
+   "etf": "XLI",
+   "label": "Other business services, repair services"
+  },
+  {
+   "min": 7800,
+   "max": 7899,
+   "etf": "XLC",
+   "label": "Motion pictures"
+  },
+  {
+   "min": 7900,
+   "max": 7999,
+   "etf": "XLY",
+   "label": "Amusement and recreation"
+  },
+  {
+   "min": 8000,
+   "max": 8099,
+   "etf": "XLV",
+   "label": "Health services"
+  },
+  {
+   "min": 8100,
+   "max": 8999,
+   "etf": "XLI",
+   "label": "Legal, education, engineering and management services"
+  }
+ ]
 }

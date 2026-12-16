@@ -82,7 +82,7 @@ def assert_profile_entries_only(run_id):
     """Found in Phase 3: fund.py writes the filer's SIC code and fiscal year end before it refuses, so a refused call
     still leaves 2 fund.py entries in the ledger. No financial metric is written."""
     facts = [e["fact"] for e in common.list_evidence(run_id)]
-    assert facts == ["SIC code, TSTCO", "Fiscal year end (MMDD), TSTCO"]
+    assert facts == ["SIC code, TSTCO", "Fiscal year end (MMDD), TSTCO", "Sector ETF, TSTCO"]   # A25: SIC 3021 -> XLB
 
 
 @pytest.mark.parametrize("horizon", ["medium", "long"])

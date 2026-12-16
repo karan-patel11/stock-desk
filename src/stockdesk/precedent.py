@@ -29,7 +29,7 @@ from bisect import bisect_left
 from datetime import date, datetime, timedelta
 from typing import Any, Sequence
 
-from . import common, move
+from . import common, fund, move
 from .common import ToolError
 
 SOURCE = "Yahoo Finance via yfinance (unofficial, disclosed): daily bars, total-return adjusted (auto_adjust=True)"
@@ -178,9 +178,14 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
     if any(not 1 <= w <= MAX_WINDOW for w in windows):
         raise ToolError("bad_input", f"each window must be between 1 and {MAX_WINDOW} sessions")
 
-    etf = (args.etf or (common.load_config("sector_etf.json").get("overrides") or {}).get(ticker) or "").strip().upper()
-    if not etf:
-        raise ToolError("bad_input", f"no ETF mapping for {ticker}; pass --etf (for example --etf XLY)")
+    if args.etf:
+        etf, etf_source = args.etf.strip().upper(), "--etf"
+    else:   # DECISIONS A25: override, then the SIC range; unmapped fails closed, never SPY
+        found = fund.sector_benchmark(ticker, None) or fund.sector_benchmark(ticker, fund.company_sic(ticker))
+        if found is None:
+            raise ToolError("no_data", f"no sector benchmark for {ticker}: its SIC code is not mapped in "
+                                       "config/sector_etf.json (DECISIONS A25)")
+        etf, etf_source = found
     etf = common.normalize_ticker(etf)
 
     pairs = sorted(zip(dates, urls))
@@ -291,7 +296,7 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
                                 "mean_excess": {"id": mean_id, "value": round(mean, 6)}}
 
     data = {
-        "ticker": ticker, "etf": etf, "windows": windows, "convention": CONVENTION, "events": events_out,
+        "ticker": ticker, "etf": etf, "etf_source": etf_source, "windows": windows, "convention": CONVENTION, "events": events_out,
         "event_source": f"SEC 8-K item {EARNINGS_ITEM}" if args.from_8k else "caller",
         "summary": summary, "n_events_used": len(used_events), "small_sample": len(used_events) < 3,
         "warnings": warnings, "retrieved_at": retrieved_at,

@@ -255,9 +255,10 @@ def test_m12_fund_refusal_leaving_two_profile_entries_is_no_evidence(sec, run_id
     with pytest.raises(common.ToolError):
         fund.main(["TSTCO", "--run", run_id], today=TODAY)
     entries = common.list_evidence(run_id)
-    assert [e["fact"] for e in entries] == ["SIC code, TSTCO", "Fiscal year end (MMDD), TSTCO"]
+    assert [e["fact"] for e in entries] == ["SIC code, TSTCO", "Fiscal year end (MMDD), TSTCO",
+                                            "Sector ETF, TSTCO"]   # A25: the SIC range now gives a sector ETF
     any_count, metrics, _ = score_runs.ledger_counts(entries)
-    assert any_count == {"fund.py": 2} and metrics == {}
+    assert any_count == {"fund.py": 3} and metrics == {}
     assert m12("medium", MEASURED, entries)["fund"] is False                     # a measured stance: MISMATCH
     assert m12("medium", {**MEASURED, "fund": "no_data"}, entries)["fund"] is True
     superseded = {a: ok for a, ok, _, _ in score_runs.m12_checks("medium", MEASURED, any_count, False)}

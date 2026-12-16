@@ -111,12 +111,16 @@ def test_missing_urls_are_warned_not_hidden(prices, run_id):
     assert entry["url"] == "none supplied" and "no source URL" in entry["source"]
 
 
-def test_etf_flag_overrides_config_and_unmapped_ticker_fails_closed(prices, run_id):
+def test_etf_flag_overrides_config_and_unmapped_ticker_fails_closed(prices, run_id, monkeypatch):
     _, _, data = run("NKE", "--dates", SESSIONS[10], "--windows", "5", "--etf", "xlk")
     assert data["etf"] == "XLK"
+    monkeypatch.setattr(precedent.fund, "company_sic", lambda t: 9999)    # A25: an unmapped SIC
     with pytest.raises(ToolError) as err:
         run("ZZZZ", "--dates", SESSIONS[10])
-    assert err.value.code == "bad_input" and "--etf" in err.value.detail
+    assert err.value.code == "no_data" and "no sector benchmark" in err.value.detail
+    monkeypatch.setattr(precedent.fund, "company_sic", lambda t: 6021)    # a bank: XLF from the SIC range
+    _, _, data = run("ZZZZ", "--dates", SESSIONS[10], "--windows", "5")
+    assert data["etf"] == "XLF" and "sic_ranges 6000-6499" in data["etf_source"]
 
 
 @pytest.mark.parametrize("argv", [
