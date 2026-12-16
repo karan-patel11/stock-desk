@@ -1,0 +1,30 @@
+<!doctype html><html lang="en"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Roundtable — Ask Yoko</title>
+<link rel="stylesheet" href="desk.css">
+<main>
+<header><div class="brand"><div class="seal">✦</div><h1>Roundtable</h1></div><div class="row"><small id="runTitle">Research desk</small><button id="reset" type="button">New session</button></div></header>
+<div class="meters" aria-label="Run limits"><label>Model calls <b id="model_callsCount">0/14</b><progress id="model_calls" max="14" value="0"></progress></label><label>Rounds <b id="roundsCount">0/2</b><progress id="rounds" max="2" value="0"></progress></label><label>Your questions <b id="questionsCount">0/3</b><progress id="questions" max="3" value="0"></progress></label></div><p id="finalUsage" hidden role="status"></p><div class="grid"><section>
+<div id="stage" role="group" aria-label="Choose an agent at the table">
+<img src="speakers.webp" data-x="0" data-y="0" alt="Yoko assigns the research" class="">
+<img src="speakers.webp" data-x="1" data-y="0" alt="Theo explains the ledger" class="">
+<img src="speakers.webp" data-x="0" data-y="1" alt="Iris presents a chart" class="">
+<img src="speakers.webp" data-x="1" data-y="1" alt="Remy raises her pen to report" class="">
+<img src="meeting.webp" data-x="0" data-y="0" alt="Yoko turns to Jev for verification" class="">
+<img src="meeting.webp" data-x="1" data-y="0" alt="Yoko listens with folded arms" class="show">
+<img src="meeting.webp" data-x="0" data-y="1" alt="The team checks their notes" class="">
+<img src="meeting.webp" data-x="1" data-y="1" alt="Yoko addresses the team" class=""><svg id="visor" aria-hidden="true" viewBox="0 0 24 28"><path class="tick" d="M3 15L9 21L21 6"/><path class="cross" d="M4 5L20 23M20 5L4 23"/></svg><div id="shade"></div>
+</div>
+<div class="row status"><b id="phase" role="status">Ready</b><span id="tip">Select an agent at the table</span><button hidden id="skip">Stop</button></div>
+<nav id="people" aria-label="Research team"></nav>
+<p id="codeNote" role="status" hidden>Rule-based code. No AI.</p>
+<details id="verdict" hidden><summary>Verdict</summary><div id="outlook"></div></details>
+</section>
+<aside><div class="row top"><div><small>Team conversation</small><h2 id="target">Ask Yoko</h2></div></div>
+<div class="setup">
+<label>Ticker<input id="ticker" aria-label="Stock ticker" placeholder="e.g. AAPL" form="ask" autocomplete="off" required ></label>
+<label>Horizon<select id="goal" aria-label="Headline horizon" form="ask"><option value="short">Short</option><option value="medium">Medium</option><option value="long">Long</option></select></label>
+</div>
+<div id="feed" tabindex="0" aria-label="Conversation history" role="log" aria-live="polite"></div>
+<div class="bottom"><div id="hints"><button id="resume" hidden>Resume log</button></div><form id="ask"><input id="question" aria-label="Question for Yoko" placeholder="Optional question…" maxlength="300" autocomplete="off"><button id="send" class="primary">Start</button></form></div></aside></div>
+<footer>Research only, not financial advice.</footer><dialog id="sourceDialog" aria-labelledby="sourceName"><form method="dialog"><h2 id="sourceName">Evidence</h2><button aria-label="Close evidence">Close</button></form><dl id="sourceBody"></dl></dialog></main>
+<script src="protocol.js"></script><script src="panel.js"></script><script src="adapter.js"></script><script src="desk.js"></script></html>
