@@ -11,18 +11,19 @@ Each part is stored as plain text under <home>/filings/<CIK>/<accession>/<part>.
 checked against exactly what was read (quote_in). Item 1A not found is no_data; segments not found is listed in
 data.unavailable.
 
-How a section is found (UNVERIFIED across filers: synthetic 10-K HTML modelled on NKE's 2026 10-K, and that
-10-K live): the document's text is taken with html.parser.
+How a section is found (UNVERIFIED beyond the filers checked live: NKE, AAPL and JPM 10-Ks, each copied as
+synthetic HTML in the tests): the document's text is taken with html.parser.
 - Item 1A: a start is a line holding only the heading ("ITEM 1A. RISK FACTORS", optionally split over two lines or
   followed by a page number), so a cross-reference sentence such as "see Item 1A. Risk Factors, for ..." never
   starts the section. The end is the next "Item 1B", "Item 1C" or "Item 2" heading line. The longest candidate wins
   (the table of contents gives short ones). Page furniture at the very end (a "Table of Contents" link, a
-  "FORM 10-K 23" footer, a bare page number) is trimmed.
+  "FORM 10-K 23" footer, a bare page number, a "Parts I and II" or "Notes to consolidated financial statements"
+  running header) is trimmed.
 - segments: the segment note in the financial statements. A start is a heading line naming segment information,
-  segment reporting or reportable segments that is either labelled as a note ("NOTE 15 — SEGMENT INFORMATION",
+  segment reporting, reportable segments or business segments that is either labelled as a note ("NOTE 15 — SEGMENT INFORMATION",
   "15. Segment Information") or comes after the Item 8 heading. A segment heading before Item 8 (MD&A's pointer,
   "SEGMENT INFORMATION / See Note 15 ...") is never the note. Labelled notes are preferred; the end is the next
-  note or item heading.
+  note or item heading, or the auditor's or management's internal-control report that follows the last note.
 """
 from __future__ import annotations
 
@@ -48,10 +49,16 @@ ITEM_1A = re.compile(r"^[ \t]*item\s*1a" + _DASH + r"risk\s+factors[ \t.]*(?:\d{
                      re.IGNORECASE | re.MULTILINE)
 ITEM_1A_END = re.compile(r"^[ \t]*item\s*(?:1b|1c|2)\b[^\n]{0,80}$", re.IGNORECASE | re.MULTILINE)
 ITEM_8 = re.compile(r"^[ \t]*item\s*8\b[^\n]{0,80}$", re.IGNORECASE | re.MULTILINE)
-SEGMENTS = re.compile(r"\b(?:segment\s+information|segment\s+reporting|reportable\s+segments)\b", re.IGNORECASE)
+SEGMENTS = re.compile(r"\b(?:segment\s+information|segment\s+reporting|reportable\s+segments|business\s+segments?)\b",
+                      re.IGNORECASE)
 NOTE_LABEL = re.compile(r"^[ \t]*(?:note\s+\d{1,2}\b|\d{1,2}\.[ \t])", re.IGNORECASE)
-FURNITURE = re.compile(r"^(?:table\s+of\s+contents|.{0,40}\bform\s+10-k\b.{0,10}|page\s+\d+|\d{1,3})$", re.IGNORECASE)
+FURNITURE = re.compile(r"^(?:table\s+of\s+contents|.{0,40}\bform\s+10-k\b.{0,10}|page\s+\d+|\d{1,3}|"
+                       r"parts?\s+[IV]{1,4}(?:\s*(?:,|and|&)\s*[IV]{1,4})*|"
+                       r"notes\s+to\s+(?:the\s+)?consolidated\s+financial\s+statements)$", re.IGNORECASE)
 ITEM_ANY = re.compile(r"\n\s*item\s*\d{1,2}[a-c]?\b" + _DASH, re.IGNORECASE)
+# Item 8 sections that follow the last note in some filers (AAPL 2026: two auditor's reports, then Item 9)
+NOTES_END = re.compile(r"^[ \t]*(?:report\s+of\s+independent\s+registered\s+public\s+accounting\s+firm|"
+                       r"management['’]s\s+report\s+on\s+internal\s+control)\b[^\n]{0,60}$", re.IGNORECASE | re.MULTILINE)
 NOTE_HEADING = re.compile(r"\n\s*(?:note\s+\d+|\d{1,2}\.\s+[A-Z][A-Za-z ,&]{3,60}\n)", re.IGNORECASE)
 _BLOCK = {"p", "div", "br", "tr", "li", "table", "h1", "h2", "h3", "h4", "h5", "h6", "section", "td"}
 
@@ -137,7 +144,8 @@ def _line_start(text: str, pos: int) -> int:
 
 def segments(text: str) -> tuple[int, int] | None:
     def end_at(pos: int) -> int | None:
-        stops = [m.start() for m in (NOTE_HEADING.search(text, pos), ITEM_ANY.search(text, pos)) if m]
+        stops = [m.start() for m in (NOTE_HEADING.search(text, pos), ITEM_ANY.search(text, pos),
+                                     NOTES_END.search(text, pos)) if m]
         return min(stops) if stops else min(len(text), pos + 60_000)
 
     def item8_section(m: re.Match) -> bool:   # the real Item 8 heading, not its table-of-contents line

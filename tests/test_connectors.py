@@ -578,3 +578,76 @@ def test_precedent_reads_further_back_when_eleven_years_hold_fewer_than_40(paged
     days = [e["date"] for e in data["events"]]
     assert len(days) == 40 and days[0] < "2016-01-01"                     # reached into page 002 (2008-2015)
     assert pages_read(paged) == ["CIK0001234567-submissions-001.json", "CIK0001234567-submissions-002.json"]
+
+
+# ---------------- breaks found by the live AAPL / JPM / XOM run (16 Dec): synthetic copies of the layouts ----------
+
+AUDIT = " ".join(["We have audited the consolidated balance sheets of the Company and the related statements."] * 30)
+AAPL_SHAPED = f"""<html><body>
+<p>Item 1A. Risk Factors</p><p>{RISK}</p><p>Item 1B. Unresolved Staff Comments</p><p>None.</p>
+<p>Item 8. Financial Statements and Supplementary Data</p><p>{MDNA}</p>
+<p>Note 13 – Commitments</p><p>{FILLER}</p>
+<p>Note 14 – Segment Information and Geographic Data</p><p>{NOTE}</p><p>{SEGMENT}</p>
+<p>Apple-like Co. | 2026 Form 10-K | 53</p>
+<p>Report of Independent Registered Public Accounting Firm</p><p>{AUDIT}</p><p>/s/ Auditor LLP</p>
+<p>Report of Independent Registered Public Accounting Firm</p><p>{AUDIT}</p><p>/s/ Auditor LLP</p>
+<p>Item 9. Changes in and Disagreements with Accountants</p><p>None.</p>
+<p>Item 9A. Controls and Procedures</p></body></html>"""
+
+JPM_RISK_END = "<p>31</p><p>Parts I and II</p>"
+JPM_SHAPED = f"""<html><body>
+<p>Part I</p><p>Item 1A. Risk Factors.</p><p>{RISK}</p><p>30</p><p>Part I</p><p>{RISK}</p>{JPM_RISK_END}
+<p>Item 1B. Unresolved Staff Comments.</p><p>None.</p>
+<p>Item 8. Financial Statements and Supplementary Data.</p><p>Refer to the Financial Statements on page 170.</p>
+<p>Item 9A. Controls and Procedures.</p><p>None.</p>
+<p>Notes to consolidated financial statements</p><p>Note 32 – Business segments &amp; Corporate</p><p>Note 33 – Parent Company</p>
+<p>BUSINESS SEGMENT &amp; CORPORATE RESULTS</p><p>{MDNA}</p>
+<p>Note 31 – Litigation</p><p>{FILLER}</p>
+<p>Note 32 – Business segments &amp; Corporate</p><p>{NOTE}</p><p>{SEGMENT}</p>
+<p>JPM-like Co./2025 Form 10-K</p><p>309</p><p>Notes to consolidated financial statements</p>
+<p>Note 33 – Parent Company</p><p>The following tables present Parent Company-only financial statements.</p>
+</body></html>"""
+
+
+def test_the_last_note_stops_at_the_auditors_report(world, run_id):
+    tenk(world, AAPL_SHAPED)
+    _, _, data = filings.main(["TSTCO", "--run", run_id])
+    seg = filings.read_part(data["cik"], data["accession"], "segments")
+    assert seg.startswith("Note 14 – Segment Information and Geographic Data\n")
+    assert "two segments" in seg
+    assert "Report of Independent" not in seg and "/s/" not in seg and "We have audited" not in seg
+    assert not seg.rstrip().endswith("Form 10-K | 53")
+
+
+def test_the_last_note_stops_at_managements_internal_control_report(world, run_id):
+    tenk(world, AAPL_SHAPED.replace("Report of Independent Registered Public Accounting Firm",
+                                    "Management’s Report on Internal Control over Financial Reporting", 1))
+    _, _, data = filings.main(["TSTCO", "--run", run_id])
+    seg = filings.read_part(data["cik"], data["accession"], "segments")
+    assert "two segments" in seg and "Management’s Report" not in seg and "We have audited" not in seg
+
+
+def test_a_business_segments_note_is_found(world, run_id):
+    tenk(world, JPM_SHAPED)
+    _, _, data = filings.main(["TSTCO", "--run", run_id])
+    seg = filings.read_part(data["cik"], data["accession"], "segments")
+    assert seg.startswith("Note 32 – Business segments & Corporate\n")
+    assert "chief operating decision maker" in seg and "two segments" in seg
+    assert "Parent Company" not in seg and "currency and wholesale" not in seg   # not Note 33, not MD&A
+    assert seg.rstrip().endswith("by region.")                    # footer and running header trimmed
+
+
+def test_an_unlabelled_business_segment_heading_before_the_notes_is_not_the_note(world, run_id):
+    tenk(world, JPM_SHAPED.replace("<p>Note 32 – Business segments &amp; Corporate</p><p>{N}</p>".format(N=NOTE),
+                                   f"<p>{NOTE}</p>"))
+    _, _, data = filings.main(["TSTCO", "--run", run_id])
+    assert "segments" not in data["parts"] and data["unavailable"][0]["part"] == "segments"
+
+
+def test_item_1a_trims_a_part_running_header_at_the_end(world, run_id):
+    tenk(world, JPM_SHAPED)
+    _, _, data = filings.main(["TSTCO", "--run", run_id])
+    risk = filings.read_part(data["cik"], data["accession"], "item_1a")
+    assert risk.startswith("Item 1A. Risk Factors.")
+    assert risk.rstrip().endswith("reduce our margins.")       # "31" and "Parts I and II" trimmed
+    assert "\nPart I\n" in risk                                  # running headers inside the section stay as filed
