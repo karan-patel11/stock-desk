@@ -128,6 +128,8 @@ side states: paused_user · paused_rate_limited · failed · aborted
 | filing text | 10-K Item 1A (risk factors), segments | T1 | Built in B3 (`filings`): stored under `<home>/filings/`, sha256 in the entry; feeds exposure tags (SCENARIOS doc) |
 | factor feeds (optional) | Weather alerts (NOAA, IMD), USDA crop progress, commodity prices | T1/T2 | NOT BUILT; terms and limits UNVERIFIED |
 
+Sector benchmark: overrides, then SIC ranges, else "no sector benchmark" (A25). Successor issuers follow sourced links in `config/cik_predecessors.json`, else "history under predecessor issuer" (A26). Stakes count only filings where the company is the subject, from each filing's SEC header (A27).
+
 Rules: SEC requests send `SEC_USER_AGENT` (from env or config; never hard-coded), well under 10 requests per second. Cache per connector TTL. Typed errors: no_data, source_unavailable, bad_input, rate_limited. Connectors run in parallel within their rate limits.
 
 ---
@@ -186,7 +188,7 @@ See `docs/SCENARIOS_AND_THEORIES.md`. In short:
 
 | Adapter | Covers | Notes |
 |---|---|---|
-| `claude-code` | Claude Pro/Max via the user's own installed, unmodified `claude` CLI | `-p --output-format json --tools "" --disallowedTools "*" --strict-mcp-config --no-session-persistence --max-turns 1 --system-prompt`. Empty temp cwd, minimal env. JSON fields UNVERIFIED. One process per call, so slower (measure it) |
+| `claude-code` | Claude Pro/Max via the user's own installed, unmodified `claude` CLI | `-p --output-format json --tools "" --disallowedTools "*" --strict-mcp-config --no-session-persistence --max-turns 1 --system-prompt`. Empty temp cwd, minimal env; `ANTHROPIC_API_KEY` only with the explicit opt-in (A28). JSON fields UNVERIFIED. One process per call, so slower (measure it) |
 | `anthropic` | Anthropic API key | Lowest latency; keep-alive session |
 | `openai-compatible` | OpenAI key, Gemini free key (OpenAI-compatible endpoint, UNVERIFIED), Ollama | Models listed from the provider |
 | `scripted` | Tests, replay, demo | Offline |
@@ -211,7 +213,7 @@ See `docs/SCENARIOS_AND_THEORIES.md`. In short:
 
 ## 18. Security
 - Server binds 127.0.0.1 on a random port. Per-launch token (`<meta name="stockdesk-token">` → `X-Stockdesk-Token`). Host and Origin checks, no CORS, strict CSP, no third-party scripts or fonts.
-- Redaction of key-shaped strings and of env values named `*_KEY`, `*_TOKEN`, `*_SECRET`. Provider errors are sanitized.
+- Redaction of key-shaped strings and of env values named `*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD` (A29). Provider errors are sanitized.
 - Tests: canary leak scan (0 hits), planted-instruction suite, trap suite (missing data, sector move with no filing, ambiguous ticker, late news, injection headline, fact the model knows but the bundle lacks), 403 tests, fault injection including wrong_fact and wrong_period.
 - An outside security review before calling it 1.0.
 

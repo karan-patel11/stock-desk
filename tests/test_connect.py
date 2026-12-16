@@ -132,3 +132,20 @@ def test_unknown_adapter_is_refused(capsys):
 def test_doji_connect_is_a_cli_command(monkeypatch, capsys):
     assert cli.main(["connect", "--offline", "--json"]) == 1
     assert json.loads(capsys.readouterr().out)["ok"] is False
+
+
+def test_connect_warns_when_claude_code_would_bill_the_api_key(monkeypatch, claude, capsys):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", ANTHROPIC_CANARY)
+    monkeypatch.setenv(adapters.PASS_API_KEY_SETTING, "1")
+    assert connect.main(["--adapter", "claude-code"]) == 0
+    text = capsys.readouterr().out
+    assert "WARNING: DOJI_CLAUDE_CODE_PASS_API_KEY is on" in text and ANTHROPIC_CANARY not in text
+    code, out = run_json(capsys, "--adapter", "claude-code")
+    assert "bills that key" in out["adapters"][0]["warning"]
+
+
+def test_connect_has_no_warning_by_default(monkeypatch, claude, capsys):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", ANTHROPIC_CANARY)
+    monkeypatch.delenv(adapters.PASS_API_KEY_SETTING, raising=False)
+    code, out = run_json(capsys, "--adapter", "claude-code")
+    assert out["adapters"][0]["warning"] == ""

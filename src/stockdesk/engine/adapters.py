@@ -24,6 +24,8 @@ from typing import Any, Callable, Protocol
 
 import requests
 
+from .. import common
+
 ERROR_CODES = ("auth_missing", "rate_limited", "provider_unavailable", "timeout", "bad_output", "cap_exceeded")
 
 _KEY_SHAPES = re.compile(
@@ -343,13 +345,30 @@ class OpenAICompatibleAdapter:
 # Claude Code CLI (the user's own install and sign-in; we never touch its token)
 # --------------------------------------------------------------------------
 
-# Vars the subprocess may see. Other providers' keys are never passed through (NFR-S5).
+# Vars the subprocess may see. Other providers' keys are never passed through (NFR-S5), and ANTHROPIC_API_KEY only
+# with the explicit opt-in below (DECISIONS A28): without it Claude Code uses the user's own Claude sign-in.
 _CLI_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "SHELL", "TERM",
-            "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME")
+            "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME")
+PASS_API_KEY_SETTING = "DOJI_CLAUDE_CODE_PASS_API_KEY"   # a yes/no setting (env or config.env), not a credential
+API_KEY_WARNING = (f"{PASS_API_KEY_SETTING} is on: Claude Code receives ANTHROPIC_API_KEY and bills that key, "
+                   "not your Claude sign-in")
+_warned = threading.Event()
+
+
+def pass_api_key() -> bool:
+    return (common.env(PASS_API_KEY_SETTING) or "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def cli_env() -> dict[str, str]:
-    return {name: os.environ[name] for name in _CLI_ENV if name in os.environ}
+    env = {name: os.environ[name] for name in _CLI_ENV if name in os.environ}
+    if pass_api_key() and os.environ.get("ANTHROPIC_API_KEY"):
+        env["ANTHROPIC_API_KEY"] = os.environ["ANTHROPIC_API_KEY"]
+    return env
+
+
+def api_key_warning() -> str:
+    """The billing warning when the opt-in is on and there is a key to pass, else ""."""
+    return API_KEY_WARNING if pass_api_key() and os.environ.get("ANTHROPIC_API_KEY") else ""
 
 
 class ClaudeCodeAdapter:
@@ -377,8 +396,10 @@ class ClaudeCodeAdapter:
             version = (out.stdout or "").strip() or None
         except (OSError, subprocess.SubprocessError):
             version = None
-        return AdapterStatus(self.id, True, "unknown", None, version,
-                             "sign-in is checked on the first call; run `claude` in a terminal to sign in")
+        detail = "sign-in is checked on the first call; run `claude` in a terminal to sign in"
+        if api_key_warning():
+            detail = f"{api_key_warning()}; {detail}"
+        return AdapterStatus(self.id, True, "unknown", None, version, detail)
 
     def list_models(self) -> list[str]:
         return ["sonnet", "opus", "haiku"]  # Claude Code's own aliases (CLI reference); it resolves them
@@ -390,6 +411,9 @@ class ClaudeCodeAdapter:
 
     def complete(self, *, run_id: str, role: str, system: str, user: str, max_output_tokens: int,
                  timeout_s: int, model: str) -> Completion:
+        if api_key_warning() and not _warned.is_set():
+            _warned.set()
+            common.log(f"warning: {api_key_warning()}")
         started = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="doji-cc-") as cwd:   # empty working dir: nothing to read
             try:

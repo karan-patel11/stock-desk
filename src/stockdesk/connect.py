@@ -9,7 +9,8 @@ error has already passed through adapters.redact().
 Which requests it makes (CLAUDE.md rule 10: only the providers the user chose):
 - anthropic / openai-compatible: GET <base>/models, only when that adapter's key is in the environment (or the
   openai-compatible base is a local Ollama). No key, no request.
-- claude-code: `claude --version` only. The CLI has no model-list command, so its models are its own aliases
+- claude-code: `claude --version` only. When DOJI_CLAUDE_CODE_PASS_API_KEY is on (DECISIONS A28) it warns that
+  Claude Code will bill ANTHROPIC_API_KEY. The CLI has no model-list command, so its models are its own aliases
   (UNVERIFIED: no list from the CLI); sign-in is "unknown" until the first real call, because checking it would
   spend the user's usage.
 --offline makes no request and starts no process except `claude --version`.
@@ -42,6 +43,7 @@ class Report:
     models_source: str = ""        # provider | aliases | ""
     version: str | None = None
     detail: str = ""
+    warning: str = ""
     ms: float = 0.0
 
 
@@ -52,6 +54,7 @@ def check(adapter_id: str, offline: bool) -> Report:
     report = Report(adapter_id, status.installed, status.signed_in, status.key_present, None,
                     version=status.version, detail=adapters.redact(status.detail))
     if adapter_id == "claude-code":
+        report.warning = adapters.api_key_warning()
         if status.installed:
             report.models, report.models_source = adapter.list_models(), "aliases"
     elif offline:
@@ -102,6 +105,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(adapters.redact(f"{state:<5}  {r.id:<{width}}  {facts}  [{r.ms:.0f} ms]"))
         if r.detail and (not ready(r) or r.models_ok is False):
             print(adapters.redact(f"{'':<5}  {'':<{width}}  {r.detail}"))
+        if r.warning:
+            print(adapters.redact(f"{'':<5}  {'':<{width}}  WARNING: {r.warning}"))
     print("At least one AI account is ready." if ok else
           "No AI account is ready: set ANTHROPIC_API_KEY or OPENAI_API_KEY in your environment, or install and sign "
           "in to Claude Code. Keys are read from the environment only; DOJI never stores them.")

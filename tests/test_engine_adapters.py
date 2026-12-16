@@ -26,7 +26,8 @@ SLACK_CANARY = "xoxb-CANARY-0000000000"
 PROVIDER_ENV = ("DOJI_ANTHROPIC_API_KEY", "STOCKDESK_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY",
                 "DOJI_OPENAI_API_KEY", "STOCKDESK_OPENAI_API_KEY", "DOJI_GEMINI_API_KEY", "STOCKDESK_GEMINI_API_KEY",
                 "OPENAI_API_KEY", "DOJI_OPENAI_BASE_URL", "STOCKDESK_OPENAI_BASE_URL", "GEMINI_API_KEY",
-                "SLACK_BOT_TOKEN", "DOJI_SMTP_PASSWORD", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME")
+                "SLACK_BOT_TOKEN", "DOJI_SMTP_PASSWORD", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME",
+                "DOJI_CLAUDE_CODE_PASS_API_KEY")
 
 
 @pytest.fixture(autouse=True)
@@ -571,3 +572,50 @@ def test_redact_strips_password_env_values(monkeypatch):
     """CONTEXT §13 passes DOJI_SMTP_PASSWORD by env (B9); it must never appear in an error either."""
     monkeypatch.setenv("DOJI_SMTP_PASSWORD", "hunter2-not-real-pw")
     assert adapters.redact("login failed for hunter2-not-real-pw") == "login failed for [redacted]"
+
+
+# ---------------- DECISIONS A28: ANTHROPIC_API_KEY reaches Claude Code only with the explicit opt-in -------------
+
+@pytest.fixture
+def fresh_warning(monkeypatch):
+    monkeypatch.setattr(adapters, "_warned", adapters.threading.Event())
+    monkeypatch.delenv(adapters.PASS_API_KEY_SETTING, raising=False)
+
+
+def test_claude_code_gets_no_anthropic_key_by_default(monkeypatch, cli, fresh_warning, capsys):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", ANTHROPIC_CANARY)
+    adapter, fake = cli(stdout=CC_OK)
+    call(adapter)
+    assert "ANTHROPIC_API_KEY" not in fake.calls[0]["env"] and ANTHROPIC_CANARY not in json.dumps(fake.calls[0]["env"])
+    assert "ANTHROPIC_API_KEY" not in adapters._CLI_ENV
+    assert "bills that key" not in capsys.readouterr().err
+    assert adapters.api_key_warning() == ""
+
+
+@pytest.mark.parametrize("via", ["env", "config.env"])
+def test_the_opt_in_passes_the_key_and_warns_once(monkeypatch, cli, fresh_warning, capsys, _isolated_home, via):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", ANTHROPIC_CANARY)
+    if via == "env":
+        monkeypatch.setenv(adapters.PASS_API_KEY_SETTING, "1")
+    else:
+        (_isolated_home / "config.env").write_text(f"{adapters.PASS_API_KEY_SETTING}=yes\n")
+    adapter, fake = cli(stdout=CC_OK)
+    call(adapter)
+    call(adapter)
+    assert all(c["env"]["ANTHROPIC_API_KEY"] == ANTHROPIC_CANARY for c in fake.calls)
+    err = capsys.readouterr().err
+    assert err.count("bills that key") == 1 and ANTHROPIC_CANARY not in err
+    assert "bills that key" in adapter.detect().detail
+
+
+def test_the_opt_in_without_a_key_passes_nothing_and_does_not_warn(monkeypatch, cli, fresh_warning):
+    monkeypatch.setenv(adapters.PASS_API_KEY_SETTING, "1")
+    adapter, fake = cli(stdout=CC_OK)
+    call(adapter)
+    assert "ANTHROPIC_API_KEY" not in fake.calls[0]["env"] and adapters.api_key_warning() == ""
+
+
+@pytest.mark.parametrize("value", ["0", "no", "false", ""])
+def test_anything_but_yes_leaves_the_opt_in_off(monkeypatch, value):
+    monkeypatch.setenv(adapters.PASS_API_KEY_SETTING, value)
+    assert adapters.pass_api_key() is False
