@@ -26,6 +26,7 @@ If code, a real API or a provider's terms contradict these files: **stop and ask
 ## How to work
 - One phase at a time (`docs/BUILD_PLAN.md`). A phase ends only when its gate passes. Report the test count at every gate.
 - Small commits, each with tests. Author: `Claude (DOJI build)`. Never commit keys, emails or personal paths.
+- Ask before every push. Before asking, scan for keys, tokens, emails and personal paths and show the results.
 - Python package stays `stockdesk` until Karan approves the rename. The `doji` command is an alias of `stockdesk`.
 - Home folder: `~/.stockdesk` (`STOCKDESK_HOME` overrides it). Accept `DOJI_HOME` as an alias.
 - Mark anything you could not confirm as **UNVERIFIED** in code comments and in `docs/BACKEND.md`.
