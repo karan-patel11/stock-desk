@@ -16,8 +16,6 @@ confirm, marked **UNVERIFIED** here and in the code comments.
 | `adapters.py` | Newer OpenAI models may refuse `max_tokens` and want `max_completion_tokens`; not changed without a live check | B4 |
 | `adapters.py` | Anthropic `GET /v1/models?limit=100` read as one page (no `has_more` paging) | B4 |
 | `connect.py` | Claude Code has no model-list command that DOJI uses: its models are the aliases sonnet, opus, haiku, and sign-in is "unknown" until the first call | B4 |
-| `deals.py` | Filings a company made as a holder of other companies appear in its own submissions (JPM, 15 Dec) and are counted as stakes in it; owner decision pending | B3 |
-| `move.py` / all SEC connectors | A ticker moved to a successor issuer (XOM → CIK 0002115436, 8-K12B 1 Jul 2026) has its history under the old CIK; owner decision pending | B3 |
 
 ## Confirmed live (NKE, 15 Dec 2026)
 
@@ -45,12 +43,24 @@ confirm, marked **UNVERIFIED** here and in the code comments.
 - Claude Code stdout that is valid JSON but not an object raised AttributeError; now provider_unavailable.
 - `redact()` also strips env values named `*_PASSWORD` (DOJI_SMTP_PASSWORD).
 
+| `config/sector_etf.json` | SIC range table drafted by Claude (A25), awaiting Karan's review | B4 |
+| `deals.py` | 13D/13G header layout (SUBJECT-COMPANY / FILED-BY) confirmed on JPM and XOM filings only | B4 |
+| `config/cik_predecessors.json` | One link (XOM). Other successor issuers fail as "history under predecessor issuer" until a sourced link is added | B4 |
+
+## Decisions A25–A29 confirmed live (XOM, JPM, 15 Dec 2026)
+
+- XOM precedent follows the predecessor link: 40 events, 38 under CIK 0000034088; XLE from SIC 2911. JPM: XLF from SIC 6021.
+- JPM deals: 165 13D/13G headers read; 2 about JPM, 163 filed by JPMorgan about others (left out). 95 s on the first run.
+- XOM filings reads the predecessor's 10-K; segment note found after adding the ASC 280 title.
+- SEC pacing is now shared across data.sec.gov and www.sec.gov (it was per host).
+
 ## Measured (not claimed)
 
 | What | Result | Where |
 |---|---|---|
 | SEC pacing, 30 requests from 6 threads | worst 1-second window 7 requests, smallest gap 150 ms | `tests/test_connectors.py` |
 | Live NKE run: precedent, deals, filings | 3 SEC requests (later calls served from cache), worst 1-second window 2; precedent 1.8 s, filings 0.4 s | scratch run, not committed |
+| Live XOM / JPM re-check after A25–A27 | 180 SEC requests (165 headers), worst 1-second window 6; JPM deals 95 s first run; XOM precedent 5.5 s | scratch run, not committed |
 | Live AAPL / JPM / XOM, precedent, deals, filings | 66 SEC requests, worst 1-second window 7; AAPL precedent 2.0 s, JPM filings 1.6 s (a 10-K of 1.4 million characters of text) | scratch run, not committed |
 | Live NKE re-run after the A24 and filings fixes | 1 SEC request (rest from cache), worst 1-second window 1; precedent 1.8 s, deals 0.1 s, filings 0.2 s | scratch run, not committed |
 | Event log streaming, in process | p50 ≈ 0.2 ms, p95 ≈ 0.5 ms | `tests/test_engine_events.py` |

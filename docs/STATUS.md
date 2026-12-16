@@ -7,11 +7,11 @@ at the end of every session.
 
 | | |
 |---|---|
-| Branch | `doji/main` (pushed to `origin/doji/main` up to `e79683e`; later commits are local until Karan approves a push) |
+| Branch | `doji/main` (pushed to `origin/doji/main` up to `6e30681`; later commits are local until Karan approves a push) |
 | Phases done | **B0** branch, docs, engine draft, `doji` alias · **B1** event log and run store · **B2** trust layer v2 · **B3** connectors |
-| Current phase | **B4 · Adapters, connect, doctor: at the gate, waiting for Karan's go-ahead.** B5 not started |
-| Tests | **850 passed**, offline, `python -m pytest -q` (about 21 s) |
-| Last code commit | `doji connect` (see `git log`) |
+| Current phase | **B4 done and gated; Karan's decisions A25–A29 implemented.** Next: **B5 · Controller**, in a new session |
+| Tests | **886 passed**, offline, `python -m pytest -q` (about 25 s) |
+| Last code commit | SEC pacing shared across sec.gov hosts; XOM segments note (see `git log`) |
 
 Phase gates, as measured:
 - **B1:** in-process streaming p50 ≈ 0.2 ms, p95 ≈ 0.5 ms (gate < 50 ms); across processes p50 ≈ 28 ms, p95 ≈ 53 ms.
@@ -60,26 +60,35 @@ list too. See open decisions.
   is read-only by design (it never posts), so this is the end-to-end test. Nothing needs removing from config.env.
 - `doji doctor` now fails on any credential-shaped value in DOJI files (file, line and kind; never the value).
 
-## Open decisions (owner)
+## Owner decisions A25–A29 (Karan, 15 Dec): implemented
 
-New from the 15 Dec live check and B4 (nothing changed for these; each needs Karan's call):
-- **Precedent sector ETF in the engine.** The connector passes no `--etf`, and `sector_etf.json` maps only NKE, AAPL
-  and MSFT, so precedent is `failed` for every other ticker (JPM, XOM). In v1 the chief passed `--etf`, but models
-  have no tools now. Options: an owner-approved overrides list, SIC ranges, or a controller step that picks the ETF
-  from a curated table. Not SPY by default (that is a different measure).
-- **XOM successor CIK.** The SEC ticker map now gives XOM as ExxonMobil Holdings Corp (CIK 0002115436). Its first
-  filing was an 8-K12B on 1 Jul 2026, and the history is under the old CIK. Effects: filings is no_data (no 10-K yet),
-  and precedent finds 2 events, flagged only as small_sample. fund and move were not run, but they read the same CIK.
-  Options: a curated successor → predecessor CIK map, or detect 8-K12B and fail closed with "history under the
-  predecessor issuer". Submissions JSON does not name the predecessor.
-- **deals for companies that also file as holders (JPM, other banks and asset managers).** Telling "filed about
-  this company" from "filed by this company" needs each filing's header (SUBJECT COMPANY vs FILED BY): one SEC
-  request per 13D/13G. The accession prefix is only a hint, since filing agents file for others.
-- **ANTHROPIC_API_KEY reaches the Claude Code subprocess** (it is on the allow-list, and it is not another
-  provider's key, so the gate holds). If it is set, Claude Code may bill that key rather than the user's Pro/Max
-  sign-in. Keep it, or drop it from `_CLI_ENV`?
-- Done without asking, easy to revert: `redact()` also strips env values named `*_PASSWORD`, so
-  `DOJI_SMTP_PASSWORD` (B9) is covered. CONTEXT §18 lists only `*_KEY/*_TOKEN/*_SECRET`.
+| # | What | Done |
+|---|---|---|
+| A25 | Sector benchmark: overrides, then SIC ranges; unmapped is no_data "no sector benchmark" | `fund.sector_benchmark`, shared by fund and precedent. **The SIC range table (and GOOGL/GOOG/META overrides) is Claude's draft: Karan to review `config/sector_etf.json`** |
+| A26 | `config/cik_predecessors.json`, sourced links; follow history; no link is "history under predecessor issuer" | XOM → EXXON MOBIL CORP (0000034088), sourced to the 8-K12B 0001193125-26-291990. Rows carry their own CIK; fund merges both companyfacts |
+| A27 | deals counts only filings where the company is the subject, from each header, cached once | `deals.filing_header`; non-subject filings listed in `not_subject`; filer named from FILED-BY |
+| A28 | No ANTHROPIC_API_KEY in the Claude Code env unless `DOJI_CLAUDE_CODE_PASS_API_KEY=1`, with a billing warning | adapters, `doji connect` |
+| A29 | Keep `*_PASSWORD` redaction | recorded |
+
+Found and fixed during the re-check: SEC requests were paced per host (data.sec.gov and www.sec.gov each at
+0.15 s, up to about 13 a second together); they now share one pacing key. XOM's segment note heading
+("Disclosures about Segments and Related Information") is now found.
+
+## Live re-check, XOM and JPM after A25–A27 (15 Dec, scratch home, nothing committed)
+
+180 SEC requests the first time (165 of them JPM's 13D/13G headers), worst 1-second window 6; JPM deals took 95 s
+on that first run and reads the headers from cache afterwards.
+
+| | XOM | JPM |
+|---|---|---|
+| precedent | XLE from SIC 2911; 40 events 2017-04 to 2026-10, 38 under the predecessor CIK, 1 merged repeat; n = 40/40/39/36 | XLF from SIC 6021; 40 events, n = 40/40/39/36 |
+| deals (365 days) | 6 stakes (Vanguard, State Street, BlackRock), 2 left out as not about XOM | 2 stakes (Vanguard); 163 left out (JPMorgan's own filings about other companies) |
+| filings | predecessor's 2025 10-K under CIK 34088: Item 1A 35,877 characters (ends with its closing forward-looking paragraph, before Item 1B); segments "Note 3. Disclosures about Segments and Related Information" 13,720 characters | unchanged: Item 1A 112,855, segments 15,960 |
+| fund | sector ETF XLE; 25 facts cite the predecessor's companyfacts, 14 the successor's | sector ETF XLF |
+
+NKE and AAPL filings re-run: unchanged.
+
+## Open decisions (owner)
 
 Carried over:
 
@@ -95,7 +104,9 @@ Carried over:
 ## UNVERIFIED (also in `docs/BACKEND.md` and code comments)
 
 - `deals.py`: Schedule 13D (not 13G) in a subject company's submissions; NKE has none.
-- `filings.py`: section finding confirmed on NKE, AAPL and JPM only; other 10-K layouts are untested.
+- `filings.py`: section finding confirmed on NKE, AAPL, JPM and XOM only; other 10-K layouts are untested.
+- `config/sector_etf.json`: SIC range table awaiting Karan's review (A25).
+- `deals.py`: header layout confirmed on JPM and XOM filings; predecessor links: XOM only.
 - `common.fetch_prices`: yfinance thread safety; Yahoo calls are serialised behind one lock.
 - `engine/confidence.py`: rules where CONTEXT §7 is silent follow v1 (A13).
 - `engine/adapters.py`: Claude Code JSON field names (and whether a usage-limit error says "rate limit") until a
@@ -107,9 +118,8 @@ Carried over:
 ## What the next session does first
 
 1. Read `CLAUDE.md`, this file, then `docs/BUILD_PLAN.md` § B5.
-2. Run `python -m pytest -q` and confirm **850 passed** before changing anything.
-3. Wait for Karan's go-ahead past the B4 gate and his calls on the open decisions above (ETF mapping, XOM successor
-   CIK, deals holder filings, ANTHROPIC_API_KEY in the Claude Code env).
+2. Run `python -m pytest -q` and confirm **886 passed** before changing anything.
+3. Start B5 (controller) once Karan says go. Still pending from him: review of the SIC range table.
 4. Worth doing when a key or sign-in is at hand: one live `doji connect` without `--offline`, and one live Claude
    Code call, to confirm the JSON field names (UNVERIFIED).
 5. Report the test count at each gate, stop for Karan's go-ahead, and ask before every push after the
