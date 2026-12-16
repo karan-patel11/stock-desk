@@ -95,8 +95,8 @@ def call(adapter, **over):
 # ---------------- redaction ----------------
 
 @pytest.mark.parametrize("secret", [ANTHROPIC_CANARY, OPENAI_CANARY, GEMINI_CANARY, SLACK_CANARY,
-                                    "sk-ant-api03-abcdefgh12345678", "sk-proj-abcdefghijklmnop1234",
-                                    "AIzaSyA1234567890abcdefghijklmn", "xoxp-1234567890-abcdef"])
+                                    "sk-ant-api03-FAKEnotreal0000", "sk-proj-FAKEnotarealkey00000",
+                                    "AIzaSyFAKEnotarealkey0000000000", "xoxp-FAKE-notareal-00"])
 def test_redact_strips_key_shapes(secret):
     out = adapters.redact(f"error near {secret} in body")
     assert secret not in out and "[redacted]" in out and out.startswith("error near ")
