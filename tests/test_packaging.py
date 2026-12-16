@@ -85,6 +85,9 @@ def sources(monkeypatch, fixtures_dir):
             return Resp(json.dumps(GDELT_ARTICLES))
         if "mode=timelinetone" in url:
             return Resp(json.dumps(GDELT_TONE))
+        if url.endswith(".hdr.sgml"):   # A27: deals reads each 13D/13G header; TSTCO is the subject
+            return Resp(f"<SUBJECT-COMPANY>\n<CIK>{CIK10}\n</SUBJECT-COMPANY>\n<FILED-BY>\n"
+                        "<CONFORMED-NAME>Holder LP\n<CIK>0000777777\n</FILED-BY>\n")
         return Resp("not found", 404)
 
     monkeypatch.setattr(common, "_requests_get", fake_get)

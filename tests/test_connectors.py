@@ -113,10 +113,19 @@ def world(monkeypatch, fixtures_dir, _isolated_home):
         if "mode=timelinetone" in url:
             return Resp(json.dumps(TONE))
         body = state["routes"].get(url)
+        if body is None and url.endswith(".hdr.sgml"):   # default: the CIK in the path is the subject (A27)
+            body = header_sgml(subject=url.split("/data/")[1].split("/")[0].zfill(10))
         return Resp(body) if body is not None else Resp("not found", 404)
 
     monkeypatch.setattr(common, "_requests_get", fake_get)
     return state
+
+
+def header_sgml(subject: str, filer_cik: str = "0000777777", filer: str = "Holder Capital LP") -> str:
+    """An SEC filing header in EDGAR's .hdr.sgml layout (as read live on JPM's 13G filings, 15 Dec)."""
+    return (f"<SEC-HEADER>x.hdr.sgml : 20260210\n<TYPE>SC 13G/A\n<SUBJECT-COMPANY>\n<COMPANY-DATA>\n"
+            f"<CONFORMED-NAME>Subject Co\n<CIK>{subject}\n</COMPANY-DATA>\n</SUBJECT-COMPANY>\n<FILED-BY>\n"
+            f"<COMPANY-DATA>\n<CONFORMED-NAME>{filer}\n<CIK>{filer_cik}\n</COMPANY-DATA>\n</FILED-BY>\n</SEC-HEADER>\n")
 
 
 def log_for(run):
@@ -745,3 +754,43 @@ def test_fund_without_a_link_says_history_under_predecessor(world, run_id, _isol
         pytest.fail("fund keeps what the successor filed; the gap is reported, not raised")
     assert any(u["metric"] == "history" and "history under predecessor issuer" in u["reason"]
                for u in data["unavailable"])
+
+
+# ---------------- DECISIONS A27: a stake counts only when the company is the filing's subject -----------------------
+
+def hdr_url(n):   # the n-th FILINGS row's header URL (accessions follow submissions())
+    return deals.HEADER_URL.format(cik=int(CIK), acc=f"00012345672600{n:04d}", accession=f"0001234567-26-{n:06d}")
+
+
+def test_a_13g_the_company_filed_about_another_company_is_left_out(world, run_id):
+    world["routes"][hdr_url(7)] = header_sgml(subject="0000849869", filer_cik=CIK10, filer="Test Footwear Co")
+    _, _, data = deals.main(["TSTCO", "--days", "1825", "--run", run_id])
+    assert [f["what"] for f in data["filings"] if f["kind"] == "stake"] == ["Schedule 13D"]
+    assert data["not_subject"] == ["0001234567-26-000007"] and data["counts"]["stake"]["value"] == 1
+
+
+def test_a_stake_names_its_filer_from_the_header(world, run_id):
+    world["routes"][hdr_url(10)] = header_sgml(subject=CIK10, filer="Activist Partners LP")
+    _, _, data = deals.main(["TSTCO", "--days", "1825", "--run", run_id])
+    stake = [f for f in data["filings"] if f["what"] == "Schedule 13D"][0]
+    assert stake["filed_by"] == ["Activist Partners LP"]
+    entry = common.read_evidence(run_id, stake["id"])
+    assert "by Activist Partners LP" in entry["fact"] and "subject company per the SEC header" in entry["locator"]
+    assert [f["filed_by"] for f in data["filings"] if f["kind"] == "deal"] == [[]]   # 8-K deals need no header
+
+
+@pytest.mark.parametrize("body", [None, "<SEC-HEADER>no subject block</SEC-HEADER>"])
+def test_an_unreadable_header_fails_the_call_not_the_count(world, run_id, body):
+    if body is None:
+        world["status"][hdr_url(7).rsplit("/", 1)[1]] = 404
+    else:
+        world["routes"][hdr_url(7)] = body
+    with pytest.raises(ToolError) as caught:
+        deals.main(["TSTCO", "--days", "1825", "--run", run_id])
+    assert caught.value.code == "source_unavailable" and "0001234567-26-000007" in caught.value.detail
+
+
+def test_headers_are_read_once_then_from_the_cache(world, run_id):
+    deals.main(["TSTCO", "--days", "1825", "--run", run_id])
+    deals.main(["TSTCO", "--days", "1825", "--run", run_id])
+    assert sum(u.endswith(".hdr.sgml") for u in world["calls"]) == 2   # two stake filings, each header fetched once
