@@ -580,7 +580,7 @@ def test_precedent_reads_further_back_when_eleven_years_hold_fewer_than_40(paged
     assert pages_read(paged) == ["CIK0001234567-submissions-001.json", "CIK0001234567-submissions-002.json"]
 
 
-# ---------------- breaks found by the live AAPL / JPM / XOM run (16 Dec): synthetic copies of the layouts ----------
+# ---------------- breaks found by the live AAPL / JPM / XOM run (15 Dec): synthetic copies of the layouts ----------
 
 AUDIT = " ".join(["We have audited the consolidated balance sheets of the Company and the related statements."] * 30)
 AAPL_SHAPED = f"""<html><body>
