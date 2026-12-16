@@ -7,39 +7,57 @@ at the end of every session.
 
 | | |
 |---|---|
-| Branch | `doji/main` (pushed to `origin/doji/main` up to `10f88c0`; later commits are local until Karan approves a push) |
+| Branch | `doji/main` (pushed to `origin/doji/main` up to `c425238`; later commits are local until Karan approves a push) |
 | Phases done | **B0** branch, docs, engine draft, `doji` alias · **B1** event log and run store · **B2** trust layer v2 · **B3** connectors |
-| Current phase | **B4 · Adapters, connect, doctor** (not started) |
-| Tests | **711 passed**, offline, `python -m pytest -q` (about 20 s) |
-| Last code commit | `454ac00` SEC older-filings pages: connectors read past the recent block when their window needs it |
+| Current phase | **B3 fixes from the live NKE run** (below), then **B4 · Adapters, connect, doctor** |
+| Tests | **726 passed**, offline, `python -m pytest -q` (about 20 s) |
+| Last code commit | `1e0e87a` doctor: fail on any credential-shaped value in DOJI files (rule 4) |
 
 Phase gates, as measured:
 - **B1:** in-process streaming p50 ≈ 0.2 ms, p95 ≈ 0.5 ms (gate < 50 ms); across processes p50 ≈ 28 ms, p95 ≈ 53 ms.
 - **B2:** fault injection 139/139 typed fact faults caught across 12 fault types, plus event, analysis, prose and 17/17
   verdict faults; 0 false alarms on clean fixtures; confidence identical on 4,320 input combinations scored twice.
 - **B3:** fixtures for each of the 7 connectors, typed errors as `fetch_done` statuses, a second run makes no request
-  (cache), SEC pacing measured at a worst 7 requests in any second (30 requests from 6 threads, 150 ms apart).
+  (cache), SEC pacing measured at a worst 7 requests in any second (30 requests from 6 threads, 150 ms apart);
+  SEC older-filings pages read when a window needs them.
 
-## What exists (engine)
+## Live SEC check, NKE (15 Dec, scratch home, nothing committed)
 
-- `engine/events.py`: the 14 event types of `docs/contracts/EVENTS.md`, strict keys (A17), SQLite WAL store with the
-  six store tables, `follow()` streaming, `purge`.
-- `engine/trust.py`: typed claims (fact, event, analysis), the 8 failure codes, look-ahead guard (`late`, `usable`),
-  tier rules (only T1–T4 back facts and proofs; unrated and company_statement back events only), chief questions,
-  structured verdicts, `verdict_payload`, `unsupported_shift`.
-- `engine/confidence.py`: confidence v2 (CONTEXT §7 plus A13), deterministic.
-- `engine/connectors.py`: fund, tech, news, move, precedent (`--from-8k`), deals, filings run in parallel, chunked
-  `fetch_done`. SEC older-filings pages read when a window needs them (A22).
-- `engine/adapters.py`: scripted, anthropic, openai-compatible, claude-code adapters **from the engine draft patch,
-  with no tests of their own yet**. This is B4's starting point.
+Matches the synthetic tests:
+- precedent `--from-8k`: 40 events (2017-12 to 2026-10), event dates T1 with `available_at` = SEC acceptance time,
+  5-day excess returns T2, 16:00 New York cutoff (accepted 16:16 EST → next session), n = 40/40/39/35 for the
+  5/30/90/250 windows.
+- deals: 13 stake filings (`SC 13G/A`, `SCHEDULE 13G`, `SCHEDULE 13G/A`) and 5 deal 8-Ks in five years; counts derived.
+- filings: latest 10-K found (accepted 2026-07-15), both parts stored with sha256.
+- SEC older-filings page layout: NKE page 001 (2,001 filings, 1999–2015) parses with the `recent` column layout.
+- Pacing and cache: 3 SEC requests in all, worst 1-second window 2.
+
+Breaks the synthetic tests missed (fix first, see below):
+1. **precedent double-counts quarters.** NKE files a second 8-K with item 2.02 two to seven days after many earnings
+   releases (12 such pairs since 2015; 6 inside the 40 events used). Each counts as its own event, so windows overlap.
+2. **filings Item 1A starts too early.** A cross-reference line in Item 1 ("Item 1A. Risk Factors, for additional
+   discussion…") passes as a heading, so the stored part carries about 24,000 characters of Item 1 before the real
+   "ITEM 1A. RISK FACTORS" heading. The end (Item 1B) is right.
+3. **filings segments is the wrong section.** It stores the MD&A "SEGMENT INFORMATION" heading ("See Note 15 —
+   Segment Information…") and what follows, not Note 15 itself.
+
+## Slack narrator (rule 4 exception, A23)
+
+- No file held a Slack token, and none was ever committed (both repositories: all refs, reflogs and unreachable
+  commits). The only match is the test placeholder `xoxb-test-not-a-real-token`.
+- `scripts/narrator.py` reads `SLACK_BOT_TOKEN` from the environment only; `scripts/slack-up.sh` reads the Keychain
+  item `doji-slack` and passes it to the narrator process alone. A token in config.env is ignored with a warning.
+- **Waiting on Karan:** create the Keychain item (`security add-generic-password -s doji-slack -a "$USER" -w`),
+  post a 🔊 line in the desk channel, and run `scripts/slack-up.sh --once --dry-run` to see it printed. The narrator
+  is read-only by design (it never posts), so this is the end-to-end test. Nothing needs removing from config.env.
+- `doji doctor` now fails on any credential-shaped value in DOJI files (file, line and kind; never the value).
 
 ## Open decisions (owner)
 
-1. **Publisher tiers:** `src/stockdesk/data/config/publisher_tiers.json` holds a proposed domain list (Reuters, AP,
-   Bloomberg … T3; Yahoo Finance, MSN … T4; press wires = company_statement). It applies only once `approved_by` is
-   filled. Until then every headline is unrated.
-2. **Narrator token vs rule 4:** `scripts/narrator.py` reads `SLACK_BOT_TOKEN` from `<home>/config.env`, a file;
-   CLAUDE.md rule 4 says no credential is ever stored in a file. Not changed yet.
+1. **Precedent duplicates (break 1):** proposed rule: an 8-K item 2.02 accepted within 10 sessions of the previous
+   one is the same event (keep the first). Needs Karan's yes before the fix.
+2. **Publisher tiers:** `src/stockdesk/data/config/publisher_tiers.json` holds a proposed domain list; it applies only
+   once `approved_by` is filled. Until then every headline is unrated.
 3. From `docs/DECISIONS.md` "Open": `report_delta` streaming (decide at F3), desktop shell (A10), hedging and
    trading-style profiles, which factor feed first, Anthropic confirmation on launching the user's Claude Code,
    SEBI/US registration before any public launch, the logo kit.
@@ -49,30 +67,28 @@ Phase gates, as measured:
 
 ## UNVERIFIED (also in `docs/BACKEND.md` and code comments)
 
-- `deals.py`: the subject company's submissions JSON lists Schedule 13D/13G filed by others.
-- `deals.py`: 13D/13G form names after EDGAR's December 2024 change (`SC 13D` and `SCHEDULE 13D` both accepted).
-- `move._filings`: older-filings pages use the same column layout as `recent`, at the top level of each page
-  (tested on synthetic pages only).
-- `filings.py`: finding Item 1A and the segment note by headings works on real filers (synthetic 10-K only).
+- `deals.py`: Schedule 13D (not 13G) in a subject company's submissions; NKE has none.
+- `filings.py`: section finding is broken on NKE (breaks 2 and 3).
 - `common.fetch_prices`: yfinance thread safety; Yahoo calls are serialised behind one lock.
 - `engine/confidence.py`: rules where CONTEXT §7 is silent follow v1 (A13).
 - `engine/adapters.py`: Claude Code CLI flags and JSON field names until a live run; Gemini through the
   OpenAI-compatible endpoint.
-- No connector has been run against the live services in this phase. The opt-in live check is still
-  `scripts/smoke_live.sh`.
+- Live-checked so far: precedent, deals and filings on NKE only. fund, tech, news and move have not been run live in
+  the engine; the opt-in live check is `scripts/smoke_live.sh`.
 
 ## What the next session does first
 
-1. Read `CLAUDE.md`, this file, then `docs/BUILD_PLAN.md` § B4 and `docs/CONTEXT.md` § on adapters (the provider
-   table and the provider-terms rules).
-2. Run `python -m pytest -q` and confirm **711 passed** before changing anything.
-3. Start **B4** with tests for `engine/adapters.py` as it stands, before changing it:
-   - mocked-transport tests for `AnthropicAdapter` and `OpenAICompatibleAdapter` (success, 401, 429 with
-     Retry-After, 5xx, timeout, malformed body → the adapter error codes);
-   - `ClaudeCodeAdapter`: the subprocess env is exactly `cli_env()` (no other provider's key) and its working
-     directory is an empty temporary folder (check the code: if it is not, fix it);
-   - redaction: key-shaped strings and `*_KEY/*_TOKEN/*_SECRET` values never appear in errors.
-4. Then build `doji connect` (detect each adapter; list models from the provider, never a hard-coded list) and add
-   the leak scan to `doji doctor`.
-5. B4 gate: mocked transport tests, Claude Code env and cwd tests, redaction tests. Report the test count, then stop
-   for Karan's go-ahead. Ask before every push, after the key/token/email/path scan.
+1. Read `CLAUDE.md`, this file, then `docs/BUILD_PLAN.md` § B3 and § B4.
+2. Run `python -m pytest -q` and confirm **726 passed** before changing anything.
+3. Fix break 2 and break 3 in `src/stockdesk/filings.py`, each with a test built from the NKE shapes (synthetic
+   text, nothing fetched committed):
+   - Item 1A: a start must be a line that is only the heading (optionally a trailing page number), so a
+     cross-reference sentence never starts the section;
+   - segments: prefer a "Note N — Segment Information" heading; an MD&A heading that points to a note is not the
+     note.
+4. Ask Karan about the precedent duplicate rule (open decision 1); fix break 1 once he answers, with a test.
+5. Re-run the live NKE check (scratch home, `SEC_USER_AGENT` from the environment or config.env) and record the
+   result here. Then start **B4**: tests for `engine/adapters.py` as it stands (mocked transport, Claude Code env and
+   empty cwd, redaction), then `doji connect` and the leak scan already added to `doji doctor`.
+6. Report the test count at each gate, stop for Karan's go-ahead, and ask before every push after the
+   key/token/email/path scan.
