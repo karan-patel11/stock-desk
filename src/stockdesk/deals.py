@@ -62,10 +62,7 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
     start = ((today or common.utc_now().date()) - timedelta(days=args.days)).isoformat()
 
     tags = move.load_tags()
-    cik, rows, sub_url, sec_at = move._filings(ticker)
-    oldest = min((str(r["accepted"])[:10] for r in rows if r["accepted"]), default="")
-    if len(rows) >= 1000 and oldest > start:
-        raise ToolError("no_data", f"SEC recent filings reach back only to {oldest}, not to {start}")
+    cik, rows, sub_url, sec_at = move._filings(ticker, since=start)   # older-filings pages read when needed
 
     ids: list[str] = []
     found: list[dict[str, Any]] = []

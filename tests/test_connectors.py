@@ -357,3 +357,87 @@ def test_market_time_helpers():
     assert common.bar_available_at("2026-12-01", "2026-12-01T18:00:00Z") == "2026-12-01T18:00:00Z"
     assert common.sec_accepted_utc("2026-02-03T21:05:12.000Z") == "2026-02-03T21:05:12Z"
     assert common.sec_accepted_utc("") is None
+
+
+# ---------------- SEC older-filings pages ----------------
+
+def _columns(rows, first=0):
+    return {"form": [r[0] for r in rows], "acceptanceDateTime": [r[1] for r in rows], "items": [r[2] for r in rows],
+            "accessionNumber": [f"0001234567-{r[1][2:4]}-9{first + n:05d}" for n, r in enumerate(rows)],
+            "primaryDocument": [r[3] for r in rows], "filingDate": [r[1][:10] for r in rows],
+            "reportDate": [r[4] for r in rows]}
+
+
+def quarterly_earnings(first_year, last_year):
+    """8-K item 2.02 after the close in late Jan/Apr/Jul/Oct, every year in the range."""
+    return [("8-K", f"{y}-{m:02d}-2{2 + (y % 3)}T21:05:00.000Z", "2.02;9.01", "", "")
+            for y in range(first_year, last_year + 1) for m in (1, 4, 7, 10)]
+
+
+@pytest.fixture
+def paged(world, monkeypatch):
+    """recent holds 2024 onward; page 001 holds 2016-2023 (earnings, a 13D, noise), page 002 is 2008-2015."""
+    recent = quarterly_earnings(2024, 2026)[:-1] + [("SC 13G", "2026-05-01T15:00:00.000Z", "", "", "")]
+    page1 = quarterly_earnings(2016, 2023) + [("SC 13D", "2019-03-04T15:00:00.000Z", "", "", ""),
+                                              ("SCHEDULE 13D/A", "2023-12-01T15:00:00.000Z", "", "", "")]
+    page2 = quarterly_earnings(2008, 2015)
+    sub = json.loads(submissions(recent))
+    sub["filings"]["files"] = [
+        {"name": "CIK0001234567-submissions-002.json", "filingCount": len(page2), "filingFrom": "2008-01-22",
+         "filingTo": "2015-10-24"},
+        {"name": "CIK0001234567-submissions-001.json", "filingCount": len(page1), "filingFrom": "2016-01-22",
+         "filingTo": "2023-12-01"},
+    ]
+    world["routes"][fund.SUBMISSIONS_URL.format(cik=CIK10)] = json.dumps(sub)
+    world["routes"]["https://data.sec.gov/submissions/CIK0001234567-submissions-001.json"] = json.dumps(_columns(page1))
+    world["routes"]["https://data.sec.gov/submissions/CIK0001234567-submissions-002.json"] = json.dumps(
+        _columns(page2, 500))
+    long_sessions = [d.strftime("%Y-%m-%d") for d in pd.bdate_range(end="2026-11-04", periods=2900)]
+    rng = np.random.default_rng(3)
+    make = lambda c: pd.DataFrame({"Open": c, "High": c, "Low": c, "Close": c, "Volume": np.full(len(c), 1e6)},
+                                  index=long_sessions)
+    long = {t: make(100 * np.exp(np.cumsum(rng.normal(0, 0.01, len(long_sessions))))) for t in ("TSTCO", "SPY", "XLY")}
+    monkeypatch.setattr(common, "fetch_prices", lambda t, **k: (long[t], "2026-11-04T22:00:00Z"))
+    return world
+
+
+def pages_read(world):
+    return sorted({u.rsplit("/", 1)[1] for u in world["calls"] if "-submissions-" in u})
+
+
+def test_precedent_reads_older_pages_to_find_40_earnings_8ks(paged, run_id):
+    _, _, data = precedent.main(["TSTCO", "--from-8k", "--run", run_id])
+    days = [e["date"] for e in data["events"]]
+    assert len(days) == precedent.MAX_8K_EVENTS == 40
+    assert days[0].startswith("2016-10") and days[-1].startswith("2026-07")   # 11 recent + newest 29 of page 001
+    assert pages_read(paged) == ["CIK0001234567-submissions-001.json"]      # page 002 ends before the lookback
+    first = common.read_evidence(run_id, data["events"][0]["id"])
+    assert first["source_tier"] == "T1" and first["available_at"].startswith("2016-10-2")
+
+
+def test_deals_finds_older_13d_filings_on_older_pages(paged, run_id):
+    _, _, data = deals.main(["TSTCO", "--days", "1825", "--run", run_id])
+    assert [f["what"] for f in data["filings"]] == ["Schedule 13D/A", "Schedule 13G"]   # 2019 13D is too old
+    _, _, recent_only = deals.main(["TSTCO", "--days", "365", "--run", run_id])
+    assert [f["what"] for f in recent_only["filings"]] == ["Schedule 13G"]
+
+
+def test_a_short_window_never_reads_older_pages(paged, run_id):
+    _, _, data = deals.main(["TSTCO", "--days", "365", "--run", run_id])
+    assert pages_read(paged) == [] and data["filings"]
+
+
+def test_an_unreadable_older_page_fails_closed(paged, run_id):
+    paged["status"]["submissions-001"] = 503
+    with pytest.raises(ToolError) as caught:
+        deals.main(["TSTCO", "--days", "1825", "--run", run_id])
+    assert caught.value.code == "source_unavailable"
+
+
+def test_an_odd_older_page_name_is_refused_before_any_request(paged, run_id):
+    sub = json.loads(paged["routes"][fund.SUBMISSIONS_URL.format(cik=CIK10)])
+    sub["filings"]["files"][1]["name"] = "../../evil.json"
+    paged["routes"][fund.SUBMISSIONS_URL.format(cik=CIK10)] = json.dumps(sub)
+    with pytest.raises(ToolError, match="unexpected older-filings entry"):
+        deals.main(["TSTCO", "--days", "1825", "--run", run_id])
+    assert not any("evil" in u for u in paged["calls"])

@@ -20,12 +20,13 @@ For each of the last N sessions:
            gate is on; it is a weak signal (IC 0.013 in 2004-2017), never a forecast on its own.
 
 Differences from the tested version, disclosed: the benchmark is SPY (the test used the equal-weight universe),
-and SEC "recent" filings cover only the newest ~1000 filings (checked; reported as unavailable if short).
+and filings older than SEC's "recent" block are read from its older-filings pages when the window needs them.
 """
 from __future__ import annotations
 
 import json
 import math
+import re
 import sys
 from datetime import date, datetime
 from typing import Any, Sequence
@@ -102,26 +103,68 @@ def reaction_session(accepted_utc: str, sessions: list[str], tags: dict[str, Any
 
 # ---------------- tool ----------------
 
-def _filings(ticker: str) -> tuple[str, list[dict[str, Any]], str, str]:
-    """(CIK, filing rows from the submissions "recent" block, its URL, fetched_at). Shared by move, precedent, deals
-    and filings so the SEC submissions document is read in one place."""
+SUBMISSIONS_PAGE_URL = "https://data.sec.gov/submissions/{name}"
+_PAGE_NAME = re.compile(r"^CIK\d{10}-submissions-\d{3}\.json$")
+PAGE_TTL = 86400.0   # an older-filings page only changes when SEC re-splits the history
+
+
+def _rows(columns: Any, where: str) -> list[dict[str, Any]]:
+    """Filing rows from SEC's column layout (the "recent" block and every older-filings page use it)."""
+    if not isinstance(columns, dict):
+        raise ToolError("source_unavailable", f"SEC submissions: {where} is not a filing table")
+    forms = columns.get("form", [])
+    cols = {k: columns.get(k, []) for k in ("acceptanceDateTime", "items", "accessionNumber")}
+    if not isinstance(forms, list) or any(not isinstance(v, list) or len(v) != len(forms) for v in cols.values()):
+        raise ToolError("source_unavailable", f"SEC submissions: {where} filing columns have different lengths")
+    blank = [""] * len(forms)
+    extra = {k: columns.get(k) for k in ("primaryDocument", "filingDate", "reportDate")}
+    extra = {k: v if isinstance(v, list) and len(v) == len(forms) else blank for k, v in extra.items()}
+    return [{"form": forms[i], "accepted": cols["acceptanceDateTime"][i], "items": cols["items"][i],
+             "accession": cols["accessionNumber"][i], "primary_doc": extra["primaryDocument"][i],
+             "filed": extra["filingDate"][i], "report_date": extra["reportDate"][i]} for i in range(len(forms))]
+
+
+def _day(row: dict[str, Any]) -> str:
+    return str(row.get("accepted") or row.get("filed") or "")[:10]
+
+
+def _filings(ticker: str, since: str | None = None) -> tuple[str, list[dict[str, Any]], str, str]:
+    """(CIK, filing rows, the submissions URL, fetched_at). Shared by move, precedent, deals and filings so the SEC
+    submissions document is read in one place.
+
+    SEC lists about the newest 1,000 filings under filings.recent and the rest in older-filings pages
+    (filings.files: name, filingFrom, filingTo). With `since` (YYYY-MM-DD), every page that holds a filing on or
+    after `since` is read too, so the rows reach back to `since` or to the start of the company's history. A page
+    that cannot be read fails the call (source_unavailable): rows that silently stop short are never returned.
+    Without `since` only the recent block is read."""
     cik, _title = fund.resolve_cik(ticker)
     url = fund.SUBMISSIONS_URL.format(cik=cik)
     result = common.http_get(url, sec=True, min_interval=fund.SEC_INTERVAL, ttl=3600)
     try:
-        recent = json.loads(result.text)["filings"]["recent"]
+        block = json.loads(result.text)["filings"]
+        recent = block["recent"]
     except (json.JSONDecodeError, KeyError, TypeError) as exc:
         raise ToolError("source_unavailable", "SEC submissions: no filings.recent block") from exc
-    forms = recent.get("form", [])
-    cols = {k: recent.get(k, []) for k in ("acceptanceDateTime", "items", "accessionNumber")}
-    if any(len(v) != len(forms) for v in cols.values()):
-        raise ToolError("source_unavailable", "SEC submissions: filing columns have different lengths")
-    extra = {k: recent.get(k) for k in ("primaryDocument", "filingDate", "reportDate")}
-    extra = {k: v for k, v in extra.items() if isinstance(v, list) and len(v) == len(forms)}
-    rows = [{"form": forms[i], "accepted": cols["acceptanceDateTime"][i], "items": cols["items"][i],
-             "accession": cols["accessionNumber"][i], "primary_doc": (extra.get("primaryDocument") or [""] * len(forms))[i],
-             "filed": (extra.get("filingDate") or [""] * len(forms))[i],
-             "report_date": (extra.get("reportDate") or [""] * len(forms))[i]} for i in range(len(forms))]
+    rows = _rows(recent, "filings.recent")
+    oldest = min((_day(r) for r in rows if _day(r)), default="")
+    if since is None or (rows and oldest <= since):
+        return cik, rows, url, result.fetched_at
+    pages = block.get("files") or []
+    if not isinstance(pages, list):
+        raise ToolError("source_unavailable", "SEC submissions: filings.files is not a list")
+    for page in sorted(pages, key=lambda p: str(p.get("filingTo", "")) if isinstance(p, dict) else "", reverse=True):
+        if (not isinstance(page, dict) or not _PAGE_NAME.match(str(page.get("name", "")))
+                or not common.DATE_RE.match(str(page.get("filingTo", "")))):
+            raise ToolError("source_unavailable", f"SEC submissions: unexpected older-filings entry {page!r}"[:300])
+        if page["filingTo"] < since:
+            continue   # every filing on this page is older than needed
+        older = common.http_get(SUBMISSIONS_PAGE_URL.format(name=page["name"]), sec=True,
+                                min_interval=fund.SEC_INTERVAL, ttl=PAGE_TTL)
+        try:
+            columns = json.loads(older.text)
+        except json.JSONDecodeError as exc:
+            raise ToolError("source_unavailable", f"SEC submissions page {page['name']}: not JSON") from exc
+        rows += _rows(columns, page["name"])
     return cik, rows, url, result.fetched_at
 
 
@@ -170,10 +213,7 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
     # ---- filings ----
     sec_ok, filings, pending, sec_url = True, [], [], ""
     try:
-        cik, rows, sec_url, sec_at = _filings(ticker)
-        oldest = min((r["accepted"] for r in rows), default="")
-        if len(rows) >= 1000 and oldest[:10] > history[0]:
-            raise ToolError("no_data", "SEC recent-filings list does not reach back to the start of the window")
+        cik, rows, sec_url, sec_at = _filings(ticker, since=history[0])
         for r in rows:
             if r["form"] != "8-K" or not r["accepted"]:
                 continue

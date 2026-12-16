@@ -33,6 +33,7 @@ SOURCE = "Yahoo Finance via yfinance (unofficial, disclosed): daily bars, total-
 MAX_EVENTS = 12
 MAX_8K_EVENTS = 40       # ASSUMED: about ten years of quarterly results; D3 shows n < 30 as cases, never as a signal
 EARNINGS_ITEM = "2.02"
+EARNINGS_LOOKBACK_DAYS = 11 * 366   # 40 quarters plus a year of slack
 MAX_WINDOW = 250  # about one trading year: the long-horizon precedent window
 CONVENTION = ("day 0 = first session on/after the event date; base = close of the prior session; "
               "window N = close N sessions after the base; excess = stock return - ETF return")
@@ -69,10 +70,12 @@ def event_returns(stock, etf, event: str, window: int) -> dict[str, Any] | str:
             "stock_return": stock_ret, "etf_return": etf_ret, "excess": stock_ret - etf_ret}
 
 
-def earnings_filings(ticker: str) -> list[dict[str, Any]]:
-    """8-K filings carrying item 2.02, newest MAX_8K_EVENTS, from SEC submissions (labels via move.py)."""
+def earnings_filings(ticker: str, today_text: str) -> list[dict[str, Any]]:
+    """8-K filings carrying item 2.02, newest MAX_8K_EVENTS, from SEC submissions (labels via move.py). SEC's
+    older-filings pages are read back EARNINGS_LOOKBACK_DAYS, enough for MAX_8K_EVENTS quarterly results."""
     tags = move.load_tags()
-    cik, rows, _url, _at = move._filings(ticker)
+    since = (datetime.strptime(today_text, "%Y-%m-%d") - timedelta(days=EARNINGS_LOOKBACK_DAYS)).strftime("%Y-%m-%d")
+    cik, rows, _url, _at = move._filings(ticker, since=since)
     out = []
     for r in rows:
         if r["form"] != "8-K" or not r["accepted"]:
@@ -85,7 +88,7 @@ def earnings_filings(ticker: str) -> list[dict[str, Any]]:
         out.append({**r, **label, "accepted_utc": accepted, "cik": cik,
                     "url": move.FILING_URL.format(cik=int(cik), acc=acc)})
     if not out:
-        raise ToolError("no_data", f"no 8-K item {EARNINGS_ITEM} filings for {ticker} in SEC recent filings")
+        raise ToolError("no_data", f"no 8-K item {EARNINGS_ITEM} filings for {ticker} since {since}")
     out.sort(key=lambda f: (f["accepted_utc"], f["accession"]))
     return out[-MAX_8K_EVENTS:]
 
@@ -128,7 +131,7 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
     if args.from_8k:
         if args.urls is not None:
             raise ToolError("bad_input", "--urls goes with --dates; --from-8k links each event to its SEC filing")
-        filings = earnings_filings(ticker)
+        filings = earnings_filings(ticker, today_text)
         dates = sorted({f["accepted_utc"][:10] for f in filings})
     else:
         dates = [common.parse_date(d) for d in parse_list(args.dates, "--dates")]

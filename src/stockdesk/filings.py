@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import re
 import sys
+from datetime import timedelta
 from hashlib import sha256
 from html.parser import HTMLParser
 from pathlib import Path
@@ -29,6 +30,7 @@ from .common import ToolError
 
 TOOL = "filings.py"
 DOC_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{acc}/{doc}"
+TENK_LOOKBACK_DAYS = 800    # a 10-K is due every year; two years and a bit always holds the latest one
 FILING_TTL = 30 * 86400.0   # a filed document never changes
 MIN_SECTION = 2000          # characters; anything shorter is a table-of-contents line, not the section
 MAX_SECTION = 400_000
@@ -137,7 +139,8 @@ def main(argv: Sequence[str]) -> tuple[str | None, list[str], dict[str, Any]]:
     run = common.resolve_run(args.run)
     common.user_agent(required=True)
 
-    cik, rows, _sub_url, _sec_at = move._filings(ticker)
+    since = (common.utc_now().date() - timedelta(days=TENK_LOOKBACK_DAYS)).isoformat()
+    cik, rows, _sub_url, _sec_at = move._filings(ticker, since=since)   # older pages only if recent has no 10-K span
     tenk = sorted((r for r in rows if r["form"] == "10-K" and r["accepted"] and r.get("primary_doc")),
                   key=lambda r: (str(r["accepted"]), r["accession"]))
     if not tenk:

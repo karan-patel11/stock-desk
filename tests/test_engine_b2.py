@@ -238,3 +238,20 @@ def test_unrated_and_untiered_entries_never_move_confidence(run_id):
     assert trust.fact_support({"id": "E1"}).startswith("unrated source")   # a ledger older than tiers
     assert trust.fact_support({"id": "E1", "source_tier": "company_statement"}).startswith("source tier company")
     assert trust.fact_support({"id": "E1", "source_tier": "T4"}) is None
+
+
+def test_remy_still_lowers_confidence_while_headlines_are_unrated(run_id):
+    """DECISIONS A21: unrated citations are left out of the checks, but an opposing news stance still lowers."""
+    headline = _write(run_id, "unrated", value="Test Footwear cuts guidance", unit="text",
+                      fact="News article: Test Footwear cuts guidance")
+    common.append_verification(run_id, headline, "", "PASS", "event claim")
+    directions = {h: "bullish" for h in conf.HORIZONS}
+    stances = {"fundamental": {h: "bullish" for h in conf.HORIZONS},
+               "technical": {h: "bullish" for h in conf.HORIZONS},
+               "news": {h: "neutral" for h in conf.HORIZONS}}
+    calm = conf.for_run(run_id, directions, stances)
+    stances["news"] = {h: "negative" for h in conf.HORIZONS}
+    opposed = conf.for_run(run_id, directions, stances)
+    for h in conf.HORIZONS:
+        assert "news disagrees" in opposed[h]["reasons"] and "news disagrees" not in calm[h]["reasons"]
+        assert conf.LEVELS.index(opposed[h]["confidence"]) <= conf.LEVELS.index(calm[h]["confidence"])

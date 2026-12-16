@@ -11,7 +11,7 @@ confirm, marked **UNVERIFIED** here and in the code comments.
 | `deals.py` | Form names after EDGAR's December 2024 switch to structured 13D/13G filings: `SC 13D` and `SCHEDULE 13D` spellings both accepted | B3 |
 | `filings.py` | Finding Item 1A and the segment note by headings works across real filers (tested on synthetic 10-K HTML only) | B3 |
 | `common.fetch_prices` | yfinance is not known to be thread-safe, so Yahoo calls are serialised behind one lock | B3 |
-| `move.py`, `precedent.py`, `deals.py`, `filings.py` | SEC's "recent" block covers about the newest 1,000 filings; older filings (the `files` pages) are not read | B3 |
+| `move._filings` | SEC older-filings pages (`filings.files`) hold the same column layout as `recent`, at the top level of each page (per SEC's API documentation; tested on synthetic pages only) | B3 |
 | `engine/confidence.py` | Rules where CONTEXT §7 is silent follow v1 (DECISIONS A13) | B2 |
 | `adapters.py` | Gemini through the OpenAI-compatible endpoint | B0 |
 
