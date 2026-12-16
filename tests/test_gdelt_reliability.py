@@ -301,3 +301,80 @@ def test_cli_refuses_settings_that_would_load_gdelt_hard(capsys):
     with pytest.raises(SystemExit):
         gr.main(["run", "--out", "x", "--interval", "5"])
     assert "--interval must be 60-86400" in capsys.readouterr().err
+
+
+STRICT = {  # the rule as Karan froze it in the 16 Dec job's log (the report reads its terms from the log)
+    "kind": "rule", "name": "strict", "frozen_at": "2026-12-16T19:19:42Z", "trials_logged_before": 1,
+    "requested_by": "Karan, 16 Dec 2026", "headline_must_name": ["Apple", "AAPL"],
+    "and_one_of": ["shares", "stock", "earnings", "revenue", "guidance", "iPhone", "Tim Cook", "Apple Inc"],
+    "never_counts_if_names": ["Apple TV", "Apple Music"], "matching": "whole words, any case; 'Apple Inc.' counts",
+}
+
+
+@pytest.mark.parametrize("title, passes", [
+    ("Apple shares rise after earnings", True),
+    ("AAPL stock slips in early trade", True),
+    ("Apple Inc. files its annual report", True),
+    ("Apple CEO Tim Cook  meets suppliers", True),
+    ("iPhone demand lifts Apple", True),
+    ("apple REVENUE beats", True),
+    ("Apple TV+ subscriptions lift services revenue", False),  # names Apple TV: never counts
+    ("Apple Music price rise boosts revenue", False),
+    ("Apple TV Monsterverse Prequel Gets Major Release Update", False),
+    ("Apple stocks to watch", False),  # 'stocks' is not 'stock'
+    ("Tim Cook speaks at a conference", False),  # no Apple or AAPL
+    ("Pineapple earnings beat", False),
+    ("Billionaire Warren Buffett leaves money for his family", False),
+])
+def test_strict_rule_as_frozen(title, passes):
+    assert gr.strict_test(STRICT)(title) is passes
+
+
+def test_strict_rule_moves_only_ok_trials():
+    passes = gr.strict_test(STRICT)
+    assert gr.strict_class({"class": "ok_useful", "titles": ["Apple TV show renewed"]}, passes) == "ok_noise"
+    assert gr.strict_class({"class": "ok_noise", "titles": ["AAPL stock jumps"]}, passes) == "ok_useful"
+    assert gr.strict_class({"class": "refused"}, passes) == "refused"
+
+
+def test_summary_side_by_side_and_5xx_apart():
+    trials = [
+        {**trial(1, "ok_useful", 1.0, 0), "titles": ["Apple shares rise"]},
+        {**trial(2, "ok_useful", 2.0, 0, 20), "titles": ["Apple TV show renewed", "Buffett will"]},
+        {**trial(3, "ok_noise", 3.0, 1), "titles": ["Jane Austen Christmas"]},
+        {**trial(4, "network", 4.0, 1, 20), "status": 503},
+        {**trial(5, "network", 5.0, 1, 35), "status": None},
+        {**trial(6, "network", 6.0, 2), "status": 200},  # a 200 with a body that is not JSON
+    ]
+    s = gr.summarize(trials, timezone.utc, rule=STRICT)
+    assert s["strict"] == {"ok_useful": 1, "ok_noise": 2, "useless": (5, 6), "noise_when_answered": (2, 3)}
+    assert s["useless"] == (4, 6) and s["noise_when_answered"] == (1, 3)
+    assert s["network_5xx"] == (1, 6) and s["network_other"] == (2, 6) and s["failure"] == (3, 6)
+    assert s["latency"]["network_5xx"] == (4.0, 4.0) and s["latency"]["network_other"] == (5.0, 6.0)
+    assert s["by_hour_strict"] == {0: 1, 1: 3, 2: 1}
+    text = gr.render({"ticker": "AAPL", "company_name": "Apple", "days": 90, "trials": 100, "interval_s": 900.0},
+                     trials, timezone.utc, rule=STRICT)
+    assert "| ok_useful trials | 2 | 1 |" in text and "| network: HTTP 5xx | 1 |" in text
+    assert f"| Useless: anything but ok_useful, of all trials (95% Wilson) | 4 / 6, 66.7% (" in text
+    assert "frozen in the log at 2026-12-16T19:19:42Z, after 1 trial(s)" in text
+    assert "first attempts only" in text and "| Useless, lenient | Useless, strict |" in text
+    assert "Whole words, any case; 'Apple Inc.' counts." in text  # the frozen wording, case kept
+
+
+def test_report_without_a_frozen_rule_says_so():
+    text = gr.render({"ticker": "AAPL", "company_name": "Apple", "trials": 100, "interval_s": 900.0},
+                     [trial(1, "ok_useful", 1.0, 0)], timezone.utc)
+    assert "No strict rule is frozen in this log." in text
+
+
+def test_write_report_uses_the_rule_line_in_the_log(tmp_path):
+    fake = FakeClock()
+    get, _ = scripted(fake, [(0.5, Resp(artlist("Apple TV show renewed"))), (0.5, Resp(artlist("AAPL stock up")))])
+    req = gr.run_request("AAPL")
+    gr.run_trials(tmp_path, req, trials=1, interval=900.0, clock=fake.clock(), get=get, pace=False,
+                  say=lambda line: None)
+    gr.append(tmp_path / gr.LOG_FILE, STRICT)
+    header, trials = gr.read_log(tmp_path / gr.LOG_FILE)  # the job's own reader skips the rule line
+    assert len(trials) == 1 and header["kind"] == "header"
+    text = gr.write_report(tmp_path, timezone.utc).read_text(encoding="utf-8")
+    assert "| ok_useful trials | 1 | 0 |" in text

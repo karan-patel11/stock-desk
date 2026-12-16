@@ -30,6 +30,9 @@ Each trial gets one class:
   network    anything else: a DNS, connection, TLS or reset error, HTTP 5xx or another status, a body that is not
              the JSON GDELT promises
 Latency is the request alone: from sending it to having the whole body, or the error.
+The report also shows a strict useful rule beside the lenient one, if a "rule" line called strict is in the log
+(Karan froze one on 16 Dec, after trial 1): it is applied to the logged headlines, with the terms as frozen there.
+It splits network into HTTP 5xx and the rest. Timeout and network are first attempts only (a run retries twice).
 
 While it runs, the job keeps the Mac from idle sleep (`caffeinate -i -w <its pid>`, which ends with the job; the
 display may still sleep, and closing a laptop's lid still sleeps it). A trial that falls due while the Mac slept
@@ -293,15 +296,63 @@ def percentile(values: Sequence[float], q: float) -> float | None:
     return ordered[max(1, math.ceil(q / 100 * len(ordered))) - 1]
 
 
-def summarize(trials: list[dict[str, Any]], tz: tzinfo, interval: float = INTERVAL_S) -> dict[str, Any]:
+def read_rule(path: Path, name: str = "strict") -> dict[str, Any] | None:
+    """The last rule line called `name` in a trials log (a rule frozen while the job ran), or None."""
+    rule = None
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if record.get("kind") == "rule" and record.get("name") == name:
+                rule = record
+    return rule
+
+
+def _phrase(term: str) -> re.Pattern[str]:
+    body = r"\s+".join(re.escape(word) for word in term.split())
+    return re.compile(rf"(?<![A-Za-z0-9]){body}(?![A-Za-z0-9])", re.IGNORECASE)
+
+
+def strict_test(rule: dict[str, Any]) -> Callable[[str], bool]:
+    """A headline test built from the rule as frozen in the log (its terms, not a copy kept in this file)."""
+    company = [_phrase(t) for t in rule["headline_must_name"]]
+    terms = [_phrase(t) for t in rule["and_one_of"]]
+    never = [_phrase(t) for t in rule["never_counts_if_names"]]
+
+    def passes(title: str) -> bool:
+        return (any(p.search(title) for p in company) and any(p.search(title) for p in terms)
+                and not any(p.search(title) for p in never))
+
+    return passes
+
+
+def strict_class(t: dict[str, Any], passes: Callable[[str], bool]) -> str:
+    """The trial's class under the strict rule: only ok trials can move, from their logged headlines."""
+    if t.get("class") not in ("ok_useful", "ok_noise"):
+        return str(t.get("class"))
+    return "ok_useful" if any(passes(title) for title in t.get("titles") or []) else "ok_noise"
+
+
+def is_5xx(t: dict[str, Any]) -> bool:
+    return t.get("class") == "network" and isinstance(t.get("status"), int) and t["status"] >= 500
+
+
+def summarize(trials: list[dict[str, Any]], tz: tzinfo, interval: float = INTERVAL_S,
+              rule: dict[str, Any] | None = None) -> dict[str, Any]:
     n = len(trials)
     by_class = {c: [t for t in trials if t.get("class") == c] for c in CLASSES}
+    passes = strict_test(rule) if rule else None
 
     def fails(group: list[dict[str, Any]]) -> int:
         return sum(t.get("class") in FAILURES for t in group)
 
     def useless(group: list[dict[str, Any]]) -> int:
         return sum(t.get("class") != "ok_useful" for t in group)
+
+    def useless_strict(group: list[dict[str, Any]]) -> int | None:
+        return None if passes is None else sum(strict_class(t, passes) != "ok_useful" for t in group)
 
     def latency(group: list[dict[str, Any]]) -> tuple[float | None, float | None]:
         values = [float(t["latency_s"]) for t in group]
@@ -314,17 +365,30 @@ def summarize(trials: list[dict[str, Any]], tz: tzinfo, interval: float = INTERV
     for t in trials:
         hours.setdefault(datetime.fromtimestamp(epoch_of(t["started_at"]), tz).hour, []).append(t)
     answered = by_class["ok_useful"] + by_class["ok_noise"]
+    server = [t for t in by_class["network"] if is_5xx(t)]
+    other_network = [t for t in by_class["network"] if not is_5xx(t)]
+    strict = None
+    if passes is not None:
+        strict_useful = sum(strict_class(t, passes) == "ok_useful" for t in answered)
+        strict = {"ok_useful": strict_useful, "ok_noise": len(answered) - strict_useful,
+                  "useless": (n - strict_useful, n), "noise_when_answered": (len(answered) - strict_useful,
+                                                                              len(answered))}
     return {
         "n": n,
         "counts": {c: len(group) for c, group in by_class.items()},
-        "latency": {**{c: latency(group) for c, group in by_class.items()}, "all": latency(trials)},
+        "latency": {**{c: latency(group) for c, group in by_class.items()}, "all": latency(trials),
+                    "network_5xx": latency(server), "network_other": latency(other_network)},
+        "network_5xx": (len(server), n),
+        "network_other": (len(other_network), n),
         "failure": (fails(trials), n),
         "useless": (useless(trials), n),
         "noise_when_answered": (len(by_class["ok_noise"]), len(answered)),
+        "strict": strict,
         "after_refusal": (fails(after_refusal), len(after_refusal)),
         "after_other": (fails(after_other), len(after_other)),
         "over_budget": (sum(float(t["latency_s"]) > connectors.FETCH_BUDGET_S for t in trials), n),
         "by_hour": {h: (len(group), fails(group), useless(group)) for h, group in sorted(hours.items())},
+        "by_hour_strict": {h: useless_strict(group) for h, group in sorted(hours.items())},
         "late": sum(float(t.get("late_s") or 0) > SLEEP_GAP_S for t in trials),
         "after_sleep": sum(bool(t.get("after_sleep")) for t in trials),
         "long_gaps": sum(float(t.get("gap_s") or 0) > 1.5 * interval for t in trials),
@@ -342,6 +406,13 @@ def _rate(k: int, n: int) -> str:
     return f"{k} / {n} | {_pct(k / n)} | {_pct(interval[0])} – {_pct(interval[1])}"
 
 
+def _rate_cell(k: int, n: int) -> str:
+    interval = wilson(k, n)
+    if interval is None:
+        return "0 / 0"
+    return f"{k} / {n}, {_pct(k / n)} ({_pct(interval[0])} – {_pct(interval[1])})"
+
+
 def _secs(x: float | None) -> str:
     return "–" if x is None else f"{x:.2f} s"
 
@@ -351,9 +422,10 @@ def _offset(tz: tzinfo) -> str:
     return f"UTC{raw[0]}{raw[1:3]}:{raw[3:5]}"
 
 
-def render(header: dict[str, Any], trials: list[dict[str, Any]], tz: tzinfo, now: datetime | None = None) -> str:
+def render(header: dict[str, Any], trials: list[dict[str, Any]], tz: tzinfo, now: datetime | None = None,
+           rule: dict[str, Any] | None = None) -> str:
     interval = float(header.get("interval_s", INTERVAL_S))
-    s = summarize(trials, tz, interval)
+    s = summarize(trials, tz, interval, rule)
     offset = _offset(tz)
     local = lambda stamp: datetime.fromtimestamp(epoch_of(stamp), tz).strftime("%Y-%m-%d %H:%M")  # noqa: E731
     now = now or datetime.now(tz)
@@ -369,8 +441,10 @@ def render(header: dict[str, Any], trials: list[dict[str, Any]], tz: tzinfo, now
         f"- One artlist request per trial: the first request a run's news connector sends. Query "
         f"`{news.QUERY_TEMPLATE.format(name=name)}`, last {header.get('days')} days, {news.MAX_ARTICLES} records, "
         f"newest first; generic User-Agent; {header.get('timeout_s', TIMEOUT_S):g} s timeout.",
-        "- Left out: the response cache, retries (a run retries a network error or a 5xx twice; a trial is the "
-        "first attempt), and the second request (timelinetone). There is no refusal marker in the code.",
+        "- Left out: the response cache, retries, and the second request (timelinetone). There is no refusal "
+        "marker in the code.",
+        "- **Timeout and network results are first attempts only.** A real run retries a network error or a 5xx "
+        "twice (a refusal never), so a run fails less often than these rows, and takes longer when it retries.",
     ]
     if trials:
         lines.append(f"- {s['n']} of {header.get('trials')} trials, one every {interval / 60:g} min, from "
@@ -381,33 +455,60 @@ def render(header: dict[str, Any], trials: list[dict[str, Any]], tz: tzinfo, now
                      f"after the trial before.")
     else:
         lines.append(f"- No trials logged yet (of {header.get('trials')}).")
-    lines += ["", "## Outcomes", "", "| Class | Trials | Share | Latency p50 | Latency p95 |",
+    lines += ["", "## Outcomes (lenient useful rule)", "", "| Class | Trials | Share | Latency p50 | Latency p95 |",
               "|---|---:|---:|---:|---:|"]
-    for c in CLASSES:
-        p50, p95 = s["latency"][c]
-        share = _pct(s["counts"][c] / s["n"]) if s["n"] else "–"
-        lines.append(f"| {c} | {s['counts'][c]} | {share} | {_secs(p50)} | {_secs(p95)} |")
+    rows = [(c, s["counts"][c], s["latency"][c]) for c in ("ok_useful", "ok_noise", "refused", "timeout")]
+    rows += [("network: HTTP 5xx", s["network_5xx"][0], s["latency"]["network_5xx"]),
+             ("network: other (connection, DNS, TLS, other status, bad body)", s["network_other"][0],
+              s["latency"]["network_other"])]
+    for label, count, (p50, p95) in rows:
+        share = _pct(count / s["n"]) if s["n"] else "–"
+        lines.append(f"| {label} | {count} | {share} | {_secs(p50)} | {_secs(p95)} |")
     p50, p95 = s["latency"]["all"]
     lines.append(f"| all | {s['n']} | {'100.0%' if s['n'] else '–'} | {_secs(p50)} | {_secs(p95)} |")
+    strict = s["strict"]
+    lines += ["", "## Useful: lenient and strict rules, side by side", ""]
+    if strict is None:
+        lines.append("No strict rule is frozen in this log.")
+    else:
+        lines += ["| | Lenient | Strict |", "|---|---|---|",
+                  f"| ok_useful trials | {s['counts']['ok_useful']} | {strict['ok_useful']} |",
+                  f"| ok_noise trials | {s['counts']['ok_noise']} | {strict['ok_noise']} |",
+                  f"| Useless: anything but ok_useful, of all trials (95% Wilson) | {_rate_cell(*s['useless'])} | "
+                  f"{_rate_cell(*strict['useless'])} |",
+                  f"| Noise when GDELT answered: ok_noise, of ok trials (95% Wilson) | "
+                  f"{_rate_cell(*s['noise_when_answered'])} | {_rate_cell(*strict['noise_when_answered'])} |",
+                  "",
+                  f"- Lenient: a headline names the company (\"{name}\", whole word, any case). This is the class "
+                  "the job wrote at each trial.",
+                  f"- Strict (frozen in the log at {rule.get('frozen_at')}, after {rule.get('trials_logged_before')} "
+                  f"trial(s), by {rule.get('requested_by')}): a headline names one of "
+                  f"{', '.join(rule['headline_must_name'])} and one of {', '.join(rule['and_one_of'])}; "
+                  f"a headline naming {' or '.join(rule['never_counts_if_names'])} never counts. "
+                  f"{rule.get('matching', '')[:1].upper()}{rule.get('matching', '')[1:]}. Applied to the logged headlines."]
     lines += ["", "## Rates, with 95% Wilson intervals", "", "| Rate | Trials | Rate | 95% interval |",
               "|---|---:|---:|---|",
               f"| Failure: refused, timeout or network, of all trials | {_rate(*s['failure'])} |",
-              f"| Useless: anything but ok_useful, of all trials | {_rate(*s['useless'])} |",
-              f"| Noise when GDELT answered: ok_noise, of ok trials | {_rate(*s['noise_when_answered'])} |",
+              f"| Server error (HTTP 5xx), of all trials | {_rate(*s['network_5xx'])} |",
+              f"| Network error other than 5xx, of all trials | {_rate(*s['network_other'])} |",
               f"| Failure on the trial after a refusal | {_rate(*s['after_refusal'])} |",
               f"| Failure on the trial after any other outcome | {_rate(*s['after_other'])} |",
               f"| Slower than the {connectors.FETCH_BUDGET_S:g} s fetch budget, of all trials | "
               f"{_rate(*s['over_budget'])} |"]
-    lines += ["", f"## By hour of day ({offset})", "", "| Hour | Trials | Failures | Failure rate | Useless rate |",
-              "|---|---:|---:|---:|---:|"]
+    lines += ["", f"## By hour of day ({offset})", "",
+              "| Hour | Trials | Failures | Failure rate | Useless, lenient | Useless, strict |",
+              "|---|---:|---:|---:|---:|---:|"]
     for hour, (count, failed, wasted) in s["by_hour"].items():
-        lines.append(f"| {hour:02d} | {count} | {failed} | {_pct(failed / count)} | {_pct(wasted / count)} |")
+        strict_wasted = s["by_hour_strict"][hour]
+        strict_cell = "–" if strict_wasted is None else _pct(strict_wasted / count)
+        lines.append(f"| {hour:02d} | {count} | {failed} | {_pct(failed / count)} | {_pct(wasted / count)} | "
+                     f"{strict_cell} |")
     lines += ["", "## How to read it", "",
               "- Latency is one request, from sending it to having the whole body or the error; the 6 s pacing "
               "wait is not in it. Percentiles are nearest rank, so with few trials in a class p95 is about its "
               "largest value.",
-              f"- Useful means at least one headline names the company (\"{name}\", whole word, any case). That "
-              "cannot tell the company from a namesake or a common word; every headline is in trials.jsonl.",
+              "- Neither useful rule can tell the company from a namesake for certain; every headline is in "
+              "trials.jsonl.",
               "- \"After a refusal\" pairs each refused trial with the next trial, one interval later.",
               f"- About {max(1, round(3600 / interval))} trials fall in each hour of the day, so hourly rates are rough."]
     if trials:
@@ -423,7 +524,7 @@ def write_report(out: Path, tz: tzinfo | None = None) -> Path:
         raise SystemExit(f"no trials log in {out}")
     tz = tz or datetime.now().astimezone().tzinfo
     path = out / REPORT_FILE
-    common.write_atomic(path, render(header, trials, tz))
+    common.write_atomic(path, render(header, trials, tz, rule=read_rule(out / LOG_FILE)))
     return path
 
 
