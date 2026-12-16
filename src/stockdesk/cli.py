@@ -1,7 +1,7 @@
 """stockdesk: one command, one subcommand per tool.
 
   stockdesk fund|tech|move|news|precedent|verify|round|confidence|evidence-table ARGS
-  stockdesk init|doctor|connect|template ARGS
+  stockdesk init|doctor|connect|template|run ARGS
   stockdesk --version
 
 Each tool subcommand takes exactly the arguments of the old tools/<name>.py script and keeps its CLI contract:
@@ -33,7 +33,8 @@ DATA_TOOLS = {
     "evidence-table": "evidence_table",
 }
 # subcommand -> module with main(argv) -> exit code. Human-readable output, not the data-tool contract.
-SETUP_COMMANDS = {"init": "init", "doctor": "doctor", "connect": "connect", "template": "template"}
+SETUP_COMMANDS = {"init": "init", "doctor": "doctor", "connect": "connect", "template": "template",
+                  "run": "run_desk"}
 
 
 def _prog() -> str:
