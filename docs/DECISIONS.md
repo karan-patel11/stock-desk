@@ -110,6 +110,30 @@ built, what is deferred and what is not done.
   connection on the server (`docs/TEMPLATES.md`), not a platform, so the param keeps no default and the deployer picks it.
 - **Windows is untested.**
 
+## News gate (built 2026-11-29)
+
+- **What it is:** `move.py` labels SEC 8-K filings, classes each recent session (CONFIRMED, SHRUGGED, NO_NEWS_MOVE,
+  QUIET, UNKNOWN) and sets the reversal gate. Thresholds fixed before testing: |z| ≥ 2 big, |z| < 1 no move, novelty
+  window 5 sessions, gate 5 sessions.
+- **Why a gate:** on 563 US large caps (1996–2017, adjusted prices, 184,965 8-K filings), switching the 5-day
+  reversal signal off after a confirmed filing move improved it: paired t = 2.54 (2004–2017) and 3.31 (1996–2017).
+  It did not significantly beat a heavy-volume gate (t = 1.57), but the volume gate stopped helping after 2004.
+- **Tags:** `config/tags_8k.json`, generated from the approved `tags_8k.yaml` (its SHA-256 is recorded in the JSON).
+  32 items, equal to the SEC's Form 8-K list. Approved by Karan Patel on 2026-11-29: 5.02 and 7.01 count as news; old codes
+  7, 9 and 10 accepted but marked unverified. 7.01 was first tagged not news; it changed after the first live run, when
+  NKE's Investor Day (new 2031 targets, -5.5% vs SPY on 3.25x volume) was filed only as 7.01. A pre-declared test of
+  "7.01 always news" was no worse on any measure (gate vs old rule t = 1.09 for 2004-2017, 1.86 for 1996-2017). Every group is all-news or all-not-news.
+  `move.py` refuses unapproved or inconsistent tags, and an untagged item code makes the gate unknown.
+- **Timing:** EDGAR acceptance times are UTC (the after-close earnings peak moves with daylight saving). Converted to
+  New York time; at or after 16:00 counts toward the next session. Half-day sessions are treated as full days.
+- **Determinism:** one label per session by news weight, item order, acceptance time, then accession number.
+  Matched the research labeller on 4,000 real filings with 0 mismatches (rechecked after the 7.01 change).
+- **Not built, by decision:** event-type base rates (walk-forward sign hit 41.9%, worse than chance) and an
+  earnings-ahead confidence cap (reversal was stronger before earnings, t = 3.0).
+- **Disclosed differences from the test:** SPY instead of the equal-weight universe; SEC "recent" filings only
+  (about the newest 1,000 filings; checked, and reported as unavailable if they do not cover the window).
+- **Limits:** item codes cannot say what happened inside 8.01 (other events) or 5.02 (officers and directors).
+
 ## Known limitations
 
 - **Banks and insurers are unsupported.** Their quarterly revenue uses tags `fund.py` does not read (JPM:

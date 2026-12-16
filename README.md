@@ -256,11 +256,35 @@ evidence ID, and may describe an article only after opening it.
 
 **Research only, not financial advice.** The desk never says buy or sell and never gives price targets.
 
+## Moves and the news gate
+
+`stockdesk move` answers one question before the technical analyst argues about a recent move: did company news
+reach the market, or did the stock move on its own? For each of the last sessions it measures the move against SPY
+in units of the stock's normal daily size (z), labels the company's SEC 8-K filings, and sets a state:
+
+| State | Rule | What the desk does |
+|---|---|---|
+| CONFIRMED | a new news filing and \|z\| ≥ 2 | reversal gate off for 5 sessions: no "it will snap back" argument |
+| NO_NEWS_MOVE | no news filing and \|z\| ≥ 2 | the 5-session reversal measure may be cited as weak evidence |
+| SHRUGGED | a new news filing and \|z\| < 1 | reported only |
+| UNKNOWN | SEC data unavailable and \|z\| ≥ 2 | gate unknown: the reversal measure is left out |
+
+The labels come from `config/tags_8k.json`: one tag per SEC Form 8-K item (all 32 items, checked against the SEC's
+form), approved on 2026-11-29. SEC acceptance times are UTC; a filing counts toward the session it first reached, with
+a 16:00 New York cutoff. When one session has several filings, a fixed order decides the label, so the same input
+always gives the same output.
+
+Why a gate and not a forecast: on 563 US large caps, 1996–2017, the reversal signal fails after a move that came with
+a news filing (IC −0.042 in 2004–2017), and switching it off there improved the signal (paired t = 2.54 for
+2004–2017, 3.31 for 1996–2017). Event-type base rates did not predict the next year (41.9% sign hit), so the desk does
+not quote them. The test used an equal-weight benchmark; the desk uses SPY. Details: `docs/DECISIONS.md`, News gate.
+
 ## What has and has not been verified
 
 | Item | State |
 |---|---|
-| All tools, ledger, verify, confidence, evidence table, round cap, narrator, init, doctor, template | 361 offline tests pass (`pytest`, networking disabled) |
+| All tools, ledger, verify, confidence, evidence table, round cap, narrator, init, doctor, template | 383 offline tests pass (`pytest`, networking disabled) |
+| News gate (`move`) | Timing and labels match the research labeller on 4,000 real filings with 0 mismatches. Tested offline only; **not yet run live or in Slack** |
 | Packaging | 2026-11-08: `pipx install` from git into a clean home, then `init`, `doctor` (SEC and Yahoo live; GDELT refused, reported as WARN), `template` and a live `tech NKE --lookback 2y`. Tool JSON output byte-identical to before packaging on a mocked run of every tool |
 | SEC parsing (`fund.py`) | Tested against **synthetic** fixtures for a fictional company (`tests/fixtures/build_synthetic.py`), not recorded SEC responses |
 | Live data (SEC, Yahoo, GDELT) | Every tool passed live on 2026-11-06; SEC, Yahoo, precedent, verify, confidence and evidence table re-run live on 2026-11-07 (GDELT refused that day) |
@@ -335,6 +359,7 @@ All tools print one JSON object on stdout (`{"ok":true,"run":...,"evidence":[...
 stockdesk round start NKE [--goal short|medium|long|all] | goal G | status | next | end
 stockdesk fund NKE [--quarters 12]           # SEC XBRL: revenue, margins, EPS, debt, YoY (derived)
 stockdesk tech NKE [--lookback 2y]           # SMA50/200, cross, RSI(14), ATR(14), volume ratio, 52-week range
+stockdesk move NKE [--sessions 10]           # moves vs SPY, SEC 8-K labels per session, the reversal gate
 stockdesk news --ticker NKE [--days 90]      # GDELT headlines, average tone, title words (name from config)
 stockdesk precedent NKE --dates 2024-06-27,2024-12-19 [--etf XLY] [--windows 5,30,90,250] [--urls U1,U2]   # example dates; use ones you have verified
 stockdesk verify E12 --value 8.1%            # or --text-file report.txt to scan a whole report

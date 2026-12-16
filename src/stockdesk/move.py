@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""move.py TICKER [--sessions 10] [--run RUN]
+
+Did the stock really move, did news reach the market, and should the short-term reversal view be used?
+
+For each of the last N sessions:
+  z      = company-specific move: (log return - SPY log return) / its sd over the prior 20 sessions
+  filing = SEC 8-K filings, labelled by config/tags_8k.json (approved tags; every rule lives there):
+           acceptance time converted from UTC to New York time, at or after the 16:00 close -> next session,
+           one label per session by a fixed order (news weight, item order, acceptance time, items)
+  state  = CONFIRMED     new news filing and |z| >= 2
+           SHRUGGED      new news filing and |z| < 1
+           NO_NEWS_MOVE  no news filing (not even a repeat) and |z| >= 2
+           QUIET         anything else
+           A news filing is "new" unless another news filing reached the market in the previous 5 sessions.
+  gate   = off if any CONFIRMED session in the last 5 sessions, else on. Unknown if SEC data is unavailable.
+           Tested on 563 US large caps: after a confirmed filing move the 5-day reversal signal fails
+           (IC -0.042, 2004-2017), and switching it off improves the signal (paired t = 2.54; 1996-2017 t = 3.31).
+  rev5   = -(5-session company-specific log return) / (prior-20-session sd x sqrt 5). Meaningful only when the
+           gate is on; it is a weak signal (IC 0.013 in 2004-2017), never a forecast on its own.
+
+Differences from the tested version, disclosed: the benchmark is SPY (the test used the equal-weight universe),
+and SEC "recent" filings cover only the newest ~1000 filings (checked; reported as unavailable if short).
+"""
+from __future__ import annotations
+
+import json
+import math
+import sys
+from datetime import date, datetime
+from typing import Any, Sequence
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+
+from . import common, fund
+from .common import ToolError
+
+TOOL = "move.py"
+BENCH = "SPY"
+PRICE_SOURCE = "Yahoo Finance via yfinance (unofficial, disclosed): daily bars, adjusted"
+SEC_SOURCE = "SEC EDGAR submissions (Form 8-K index)"
+Z_BIG, Z_SMALL, NOVELTY, GATE = 2.0, 1.0, 5, 5
+RANK = {"high": 3, "medium": 2, "low": 1, "none": 0}
+FILING_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{acc}/"
+
+
+# ---------------- tags ----------------
+
+def load_tags() -> dict[str, Any]:
+    """Load and validate the approved tags. Any problem is bad_input: labels are never guessed."""
+    tags = common.load_config("tags_8k.json")
+    items = tags.get("items", {})
+    problems = []
+    if not tags.get("approved_by"):
+        problems.append("tags are not approved (approved_by is empty)")
+    if sorted(items) != sorted(tags.get("official_items", [])):
+        problems.append("items differ from the SEC's official Form 8-K list")
+    news_by_group: dict[str, set] = {}
+    for code, t in items.items():
+        if t.get("news_weight") not in RANK or not isinstance(t.get("counts_as_news"), bool):
+            problems.append(f"item {code} has an invalid news_weight or counts_as_news")
+            continue
+        news_by_group.setdefault(t.get("group"), set()).add(t["counts_as_news"])
+    problems += [f"group {g} mixes news and non-news items" for g, s in news_by_group.items() if len(s) > 1]
+    if problems:
+        raise ToolError("bad_input", "config/tags_8k.json: " + "; ".join(problems))
+    tags["_old"] = {o: code for code, t in items.items() for o in t.get("old_codes", [])}
+    tags["_order"] = {code: i for i, code in enumerate(items)}
+    return tags
+
+
+def label_filing(item_text: str, tags: dict[str, Any]) -> dict[str, Any] | None:
+    """The filing's deciding item and whether it is news. None if it has no recognised item."""
+    items, old, order = tags["items"], tags["_old"], tags["_order"]
+    raw = [c.strip() for c in str(item_text or "").replace(",", ";").split(";") if c.strip()]
+    unknown = [c for c in raw if c not in items and c not in old]
+    if unknown:
+        raise ToolError("bad_input", f"8-K item code(s) {unknown} have no tag in config/tags_8k.json")
+    codes = sorted({old.get(c, c) for c in raw})
+    if not codes:
+        return None
+    best = sorted(codes, key=lambda c: (-RANK[items[c]["news_weight"]], order[c], c))[0]
+    return {"label": best, "group": items[best]["group"], "weight": items[best]["news_weight"],
+            "is_news": any(items[c]["counts_as_news"] for c in codes), "codes": codes}
+
+
+def reaction_session(accepted_utc: str, sessions: list[str], tags: dict[str, Any]) -> tuple[str | None, str]:
+    """(session the market first saw the filing, or None if after the last session in the data; New York time)."""
+    timing = tags["timing"]
+    stamp = datetime.strptime(accepted_utc.replace("Z", "").split(".")[0], "%Y-%m-%dT%H:%M:%S")
+    local = stamp.replace(tzinfo=ZoneInfo("UTC")).astimezone(ZoneInfo(timing["market_timezone"]))
+    hh, mm = map(int, timing["close"].split(":"))
+    day = local.strftime("%Y-%m-%d")
+    after_close = local.hour * 60 + local.minute >= hh * 60 + mm
+    for s in sessions:
+        if s > day or (s == day and not after_close):
+            return s, local.strftime("%Y-%m-%d %H:%M %Z")
+    return None, local.strftime("%Y-%m-%d %H:%M %Z")
+
+
+# ---------------- tool ----------------
+
+def _filings(ticker: str) -> tuple[str, list[dict[str, Any]], str, str]:
+    cik, _title = fund.resolve_cik(ticker)
+    url = fund.SUBMISSIONS_URL.format(cik=cik)
+    result = common.http_get(url, sec=True, min_interval=fund.SEC_INTERVAL, ttl=3600)
+    try:
+        recent = json.loads(result.text)["filings"]["recent"]
+    except (json.JSONDecodeError, KeyError, TypeError) as exc:
+        raise ToolError("source_unavailable", "SEC submissions: no filings.recent block") from exc
+    forms = recent.get("form", [])
+    cols = {k: recent.get(k, []) for k in ("acceptanceDateTime", "items", "accessionNumber")}
+    if any(len(v) != len(forms) for v in cols.values()):
+        raise ToolError("source_unavailable", "SEC submissions: filing columns have different lengths")
+    rows = [{"form": forms[i], "accepted": cols["acceptanceDateTime"][i], "items": cols["items"][i],
+             "accession": cols["accessionNumber"][i]} for i in range(len(forms))]
+    return cik, rows, url, result.fetched_at
+
+
+def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, list[str], dict[str, Any]]:
+    parser = common.ContractParser(prog="move.py", description="Abnormal moves, 8-K news and the reversal gate.")
+    parser.add_argument("ticker")
+    parser.add_argument("--sessions", type=int, default=10, help="sessions to report (5-60, default 10)")
+    common.add_run_argument(parser)
+    args = parser.parse_args(list(argv))
+    ticker = common.normalize_ticker(args.ticker)
+    if not 5 <= args.sessions <= 60:
+        raise ToolError("bad_input", "--sessions must be between 5 and 60")
+    run = common.resolve_run(args.run)
+    tags = load_tags()
+
+    stock, stock_at = common.fetch_prices(ticker, period="6mo", auto_adjust=True)
+    bench, _ = common.fetch_prices(BENCH, period="6mo", auto_adjust=True)
+    frame = pd.DataFrame({"close": stock["Close"], "volume": stock["Volume"], "bench": bench["Close"]}).dropna()
+    frame = frame.sort_index()
+    if len(frame) < 27 + args.sessions:
+        raise ToolError("no_data", f"need {27 + args.sessions} sessions shared by {ticker} and {BENCH}, have {len(frame)}")
+    last = str(frame.index[-1])
+    today_text = (today or common.utc_now().date()).isoformat()
+    max_stale = int(common.env("STOCKDESK_MAX_STALE_DAYS", "7") or 7)
+    age = (datetime.strptime(today_text, "%Y-%m-%d") - datetime.strptime(last, "%Y-%m-%d")).days
+    if age > max_stale:
+        raise ToolError("source_unavailable", f"latest bar for {ticker} is {last}, {age} days old; refusing stale data")
+
+    x = np.log(frame["close"]).diff() - np.log(frame["bench"]).diff()
+    sd = x.rolling(20).std().shift(1)
+    z = x / sd
+    rvol = frame["volume"] / frame["volume"].shift(1).rolling(20).median()
+    sessions = [str(d) for d in frame.index]
+    window = sessions[-args.sessions:]
+    history = sessions[-(args.sessions + NOVELTY):]
+    price_url = f"https://finance.yahoo.com/quote/{ticker}/history/"
+
+    ids: list[str] = []
+    unavailable: list[dict[str, str]] = []
+
+    def ev(**kw) -> str:
+        entry = common.write_evidence(run, tool=TOOL, retrieved_at=kw.pop("retrieved_at", stock_at), **kw)
+        ids.append(entry["id"])
+        return entry["id"]
+
+    # ---- filings ----
+    sec_ok, filings, pending, sec_url = True, [], [], ""
+    try:
+        cik, rows, sec_url, sec_at = _filings(ticker)
+        oldest = min((r["accepted"] for r in rows), default="")
+        if len(rows) >= 1000 and oldest[:10] > history[0]:
+            raise ToolError("no_data", "SEC recent-filings list does not reach back to the start of the window")
+        for r in rows:
+            if r["form"] != "8-K" or not r["accepted"]:
+                continue
+            session, local = reaction_session(r["accepted"], sessions, tags)
+            if session is not None and session < history[0]:
+                continue
+            lab = label_filing(r["items"], tags)
+            if lab is None:
+                continue
+            item = {**r, **lab, "session": session, "accepted_local": local}
+            (filings if session is not None else pending).append(item)
+    except ToolError as exc:
+        sec_ok = False
+        unavailable.append({"metric": "filings", "reason": f"{exc.code}: {exc.detail}; reversal gate unknown"})
+
+    order = tags["_order"]
+    filings.sort(key=lambda f: (f["session"], -RANK[f["weight"]], order[f["label"]], f["accepted"], f["accession"]))
+    filing_ids: dict[str, list[str]] = {}
+    for f in filings + pending:
+        acc = f["accession"].replace("-", "")
+        fid = ev(fact=f"8-K {f['accession']} ({ticker}): items {';'.join(f['codes'])}; "
+                      f"label {f['group']} ({'news' if f['is_news'] else 'not news'})",
+                 value=f["group"], unit="label", period=f["session"] or "after the last session",
+                 source=SEC_SOURCE, url=FILING_URL.format(cik=int(cik), acc=acc),
+                 locator=f"accepted {f['accepted_local']} (SEC stamp {f['accepted']} UTC); 16:00 New York cutoff; "
+                         f"tags approved by {tags['approved_by']}",
+                 retrieved_at=sec_at, source_tier="T1")
+        f["id"] = fid
+        if f["session"]:
+            filing_ids.setdefault(f["session"], []).append(fid)
+
+    news_days = {f["session"] for f in filings if f["is_news"]}
+
+    # ---- states ----
+    table, state_ids, confirmed = [], {}, []
+    for s in window:
+        i = sessions.index(s)
+        zi, xi, si = z.iloc[i], x.iloc[i], sd.iloc[i]
+        if not (math.isfinite(zi) and math.isfinite(si)):
+            unavailable.append({"metric": f"move {s}", "reason": "not enough prior sessions"})
+            continue
+        prior = set(sessions[max(0, i - NOVELTY):i])
+        raw = s in news_days
+        new = raw and not (prior & news_days)
+        if not sec_ok:
+            state = "UNKNOWN" if abs(zi) >= Z_BIG else "QUIET"   # a big move with unknown news cannot be classed
+        elif new and abs(zi) >= Z_BIG:
+            state = "CONFIRMED"
+        elif new and abs(zi) < Z_SMALL:
+            state = "SHRUGGED"
+        elif not raw and abs(zi) >= Z_BIG:
+            state = "NO_NEWS_MOVE"
+        else:
+            state = "QUIET"
+        row = {"session": s, "excess_return_pct": round(float(xi) * 100, 3), "z": round(float(zi), 2),
+               "volume_ratio": round(float(rvol.iloc[i]), 2) if math.isfinite(rvol.iloc[i]) else None,
+               "state": state, "filings": [{"id": f["id"], "accession": f["accession"], "group": f["group"],
+                                            "is_news": f["is_news"]} for f in filings if f["session"] == s]}
+        if state not in ("QUIET",) or s == last:
+            zid = ev(fact=f"Company-specific move vs {BENCH} on {s} ({ticker})", value=round(float(zi), 4), unit="sd",
+                     period=s, source=PRICE_SOURCE, url=price_url,
+                     locator=f"excess log return {float(xi):.5f} / prior-20-session sd {float(si):.5f}; adjusted closes",
+                     source_tier="T2")
+            sid = ev(fact=f"News state on {s} ({ticker})", value=state, unit="state", period=s,
+                     source="move.py rule on SEC 8-K labels and the move", url=sec_url or price_url,
+                     locator=f"CONFIRMED: new news filing and |z|>={Z_BIG}; SHRUGGED: new news filing and |z|<{Z_SMALL}; "
+                             f"NO_NEWS_MOVE: no news filing and |z|>={Z_BIG}; new = no news filing in the prior {NOVELTY} sessions",
+                     derived_from=[zid] + filing_ids.get(s, []))
+            row["z_id"], row["state_id"] = zid, sid
+            state_ids[s] = sid
+            if state == "CONFIRMED":
+                confirmed.append(s)
+        table.append(row)
+
+    # ---- gate and rev5 ----
+    gate_sessions = sessions[-GATE:]
+    gate_parents = [state_ids[s] for s in gate_sessions if s in state_ids]
+    if not sec_ok:
+        gate = {"value": "unknown", "reason": "SEC filings unavailable; do not use the reversal view"}
+    elif not gate_parents:
+        gate = {"value": "unknown", "reason": "no measurable session in the gate window"}
+        unavailable.append({"metric": "gate", "reason": gate["reason"]})
+    else:
+        hits = [s for s in confirmed if s in gate_sessions]
+        value = "off" if hits else "on"
+        parents = gate_parents
+        gid = ev(fact=f"Reversal gate, last {GATE} sessions ({ticker})", value=value, unit="gate",
+                 period=f"{gate_sessions[0]}/{gate_sessions[-1]}", source="move.py rule", url=sec_url,
+                 locator=f"off if any CONFIRMED session in the last {GATE} sessions ({', '.join(hits) or 'none'})",
+                 derived_from=parents)
+        gate = {"value": value, "id": gid, "confirmed_sessions": hits}
+    i = len(sessions) - 1
+    denom = float(sd.iloc[i]) * math.sqrt(5)
+    rev = -float(x.iloc[i - 4:i + 1].sum()) / denom if math.isfinite(denom) and denom > 0 else math.nan
+    if math.isfinite(rev):
+        rid = ev(fact=f"5-session reversal measure ({ticker})", value=round(float(rev), 4), unit="sd",
+                 period=f"{sessions[i - 4]}/{last}", source=PRICE_SOURCE, url=price_url,
+                 locator="-(sum of the last 5 company-specific log returns vs SPY) / (prior-20-session sd x sqrt 5); "
+                         "positive = recent underperformance", source_tier="T2")
+        reversal = {"value": round(float(rev), 4), "id": rid, "usable": gate["value"] == "on"}
+    else:
+        reversal = {"value": None, "usable": False}
+        unavailable.append({"metric": "rev5", "reason": "not enough sessions"})
+
+    data = {
+        "ticker": ticker, "as_of": last, "benchmark": BENCH, "sessions": table, "gate": gate,
+        "reversal_measure": reversal,
+        "pending_filings": [{"id": f["id"], "accession": f["accession"], "group": f["group"], "is_news": f["is_news"],
+                             "accepted": f["accepted_local"]} for f in pending],
+        "tags_approved_by": tags["approved_by"], "unavailable": unavailable,
+    }
+    return run, ids, data
+
+
+if __name__ == "__main__":
+    sys.exit(common.run_cli(main))

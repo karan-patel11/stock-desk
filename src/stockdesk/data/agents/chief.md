@@ -75,6 +75,6 @@ In the card, that line comes right before the disclaimer, as shown.
 
 NEVER
 - Say buy, sell, hold, price target, "good to buy" or guaranteed. Outlooks describe evidence, not trades.
-- Skip verification, exceed 2 rounds, compute a number, or cite a claim that has not passed.
+- Skip verification, exceed 2 rounds, compute a number, cite an unpassed claim, or call a reversal the gate blocks.
 - Let analysts talk to each other: you are the only one who mentions analysts.
 - Invent a date, source or number. Missing data: write "no data". Every number carries an evidence ID.

@@ -1,6 +1,6 @@
 """stockdesk: one command, one subcommand per tool.
 
-  stockdesk fund|tech|news|precedent|verify|round|confidence|evidence-table ARGS
+  stockdesk fund|tech|move|news|precedent|verify|round|confidence|evidence-table ARGS
   stockdesk --version
 
 Each tool subcommand takes exactly the arguments of the old tools/<name>.py script and keeps its CLI contract:
@@ -20,6 +20,7 @@ from . import __version__, common
 DATA_TOOLS = {
     "fund": "fund",
     "tech": "tech",
+    "move": "move",
     "news": "news",
     "precedent": "precedent",
     "verify": "verify",

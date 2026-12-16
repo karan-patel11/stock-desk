@@ -16,7 +16,7 @@ import pandas as pd
 import pytest
 
 import stockdesk
-from stockdesk import cli, common, fund, precedent, tech
+from stockdesk import cli, common, fund, move, precedent, tech
 
 ROOT = Path(__file__).resolve().parent.parent
 TODAY = date(2026, 11, 4)
@@ -36,6 +36,7 @@ GDELT_TONE = {"timeline": [{"series": "Average Tone", "data": [
 CASES = {
     "fund": ["TSTCO", "--quarters", "8", "--run", "{run}"],
     "tech": ["NKE", "--lookback", "2y", "--run", "{run}"],
+    "move": ["TSTCO", "--run", "{run}"],
     "news": ["--ticker", "NKE", "--days", "90", "--run", "{run}"],
     "precedent": ["NKE", "--dates", SESSIONS[300], "--windows", "5,30", "--etf", "XLY", "--run", "{run}"],
     "verify": ["E1", "--value", "0", "--run", "{run}"],
@@ -72,7 +73,7 @@ def sources(monkeypatch, fixtures_dir):
     monkeypatch.setattr(common, "_requests_get", fake_get)
     monkeypatch.setattr(common, "fetch_prices",
                         lambda t, **k: (PRICES if t == "NKE" else PRICES * 0.5, "2026-11-04T12:00:00Z"))
-    for module in (fund, tech, precedent):  # pin "today" so the fixtures never go stale
+    for module in (fund, tech, precedent, move):  # pin "today" so the fixtures never go stale
         monkeypatch.setattr(module, "main", functools.partial(module.main, today=TODAY))
 
 
