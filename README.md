@@ -244,9 +244,10 @@ Sentiment reports one number: GDELT's average tone over the last 90 days for the
 **"unweighted, tiers not applied"**. It covers every matching article from every outlet, including off-topic ones.
 It is not weighted by source and not de-duplicated, and it gives no 14- or 30-day window. So:
 
-- short and medium get `not_measured` from sentiment. This is not a penalty: confidence.py only adds the reason
-  "sentiment: not measured for <horizon> (interim mode)". A failed or refused news call is still "no data" and still
-  lowers confidence by one level;
+- short and medium get `not_measured` from sentiment. This is not a penalty, but it is a ceiling: confidence.py adds
+  the reason "sentiment: not measured for <horizon> (interim mode)" and caps that horizon at medium, so short and
+  medium cannot reach high in interim mode. A failed or refused news call is still "no data" and still lowers
+  confidence by one level;
 - long reads the 90-day tone: at or below -1.0 negative, at or above +1.0 positive, otherwise neutral.
 
 News tone can only lower confidence, never raise it. Tone weighted by source tier was designed but is **deferred**:
@@ -431,7 +432,11 @@ the original `retrieved_at`. Clear the variable after the demo.
 ## Verification log
 
 `verify.py` never edits an evidence entry. Every check appends one line to `evidence/<run>/verifications.jsonl`:
-`{"id", "claimed", "result": "PASS"|"FAIL"|"WITHDRAWN", "detail", "checked_at"}`. The latest line per evidence ID wins,
+`{"id", "claimed", "result": "PASS"|"FAIL"|"WITHDRAWN", "detail", "checked_at", "source", "source_sha256"}`.
+`source` is the report file's base name for `--text-file` checks (null for `--text`, stdin, single checks and
+withdrawals); `source_sha256` is the SHA-256 of the exact text checked (null for single checks and withdrawals). Each
+report check's ADVICE line also records `numbers` and `uncited` counts. Logs written before 24 Nov 2026 have none of
+these keys; readers ignore keys they don't use. The latest line per evidence ID wins,
 so a FAIL followed by a PASS (corrected figure) or WITHDRAWN (claim dropped) counts as corrected.
 
 **Citation pass rate** ("Citations verified: 14/14"): among the evidence IDs with at least one check, leaving out those
@@ -444,16 +449,20 @@ Confidence is a label (low, medium, high) computed by `stockdesk confidence` (`s
 chief may not set or change it. There are no percentages.
 
 1. Every horizon starts at **medium**.
-2. It drops one level for each of these: an analyst had no data (sentiment "not measured" does not count); the precedent check found fewer than 3 past events for
+2. It drops one level for each of these: an analyst had no data (sentiment "not measured" is not a penalty; see 4); the precedent check found fewer than 3 past events for
    that horizon's window; no precedent check was run; a cited number failed verification and was not corrected; the news
    tone points the other way from the outlook (only when the outlook is bullish or bearish).
 3. It becomes **high** only if nothing above applied, every checked citation passed, and the analysts that matter most
    for that horizon agree with the outlook: technical for short term, fundamental and technical for medium term,
    fundamental for long term.
-4. Long term is capped at **medium**: the desk only has about 3 years of filings and no valuation data.
+4. Any horizon where an analyst is "not measured" or "no data" is capped at **medium**. This is a ceiling applied after
+   step 2, not another penalty: "no data" still costs its level. In interim mode sentiment is "not measured" for short
+   and medium, so those horizons top out at medium.
+5. Long term is capped at **medium**: the desk only has about 3 years of filings and no valuation data.
 
 News tone can only lower confidence, never raise it. The analysts' stances are passed in; precedent counts and the
-verification results are read from the run's own ledger.
+verification results are read from the run's own ledger. A run with no evidence entries gets no label at all:
+`stockdesk confidence` refuses it with `no_data`.
 
 ## Source tiers
 
@@ -512,3 +521,7 @@ docs/                       DECISIONS.md, Stage 0 runbook and results, desk run 
 tests/                      offline tests and synthetic fixtures
 ~/.stockdesk/               data home (not in the repo): config.env, evidence/, cache/, config/
 ```
+
+## Submission
+
+Submitted to WeMakeDevs Flip the Switch (November 2026). The judged version is the git tag hackathon-submission.
