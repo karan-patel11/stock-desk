@@ -794,3 +794,29 @@ def test_headers_are_read_once_then_from_the_cache(world, run_id):
     deals.main(["TSTCO", "--days", "1825", "--run", run_id])
     deals.main(["TSTCO", "--days", "1825", "--run", run_id])
     assert sum(u.endswith(".hdr.sgml") for u in world["calls"]) == 2   # two stake filings, each header fetched once
+
+
+def test_a_segments_and_related_information_note_is_found(world, run_id):
+    """XOM's 2025 10-K (read live 15 Dec): "Note 3. Disclosures about Segments and Related Information"."""
+    html = NKE_SHAPED.replace("NOTE 15 — SEGMENT INFORMATION", "Note 3. Disclosures about Segments and Related Information")
+    html = html.replace("<p>Table of Contents</p>\n<p>NOTE 16", "<p>Table of Contents</p><p>Financial Table of Contents</p>\n<p>NOTE 16")
+    assert "Financial Table of Contents" in html
+    tenk(world, html)
+    _, _, data = filings.main(["TSTCO", "--run", run_id])
+    seg = filings.read_part(data["cik"], data["accession"], "segments")
+    assert seg.startswith("Note 3. Disclosures about Segments and Related Information\n")
+    assert "chief operating decision maker" in seg and "COMMITMENTS" not in seg
+    assert seg.rstrip().endswith("7,540")                       # "84 / Table of Contents / Financial Table..." trimmed
+
+
+def test_sec_hosts_share_one_pacing_key(world, run_id, monkeypatch):
+    """SEC's 10-per-second limit covers data.sec.gov and www.sec.gov together, so requests to both are spaced as one."""
+    monkeypatch.setattr(common, "_sleep", time.sleep)
+    for n in range(4):
+        world["routes"][f"https://data.sec.gov/x{n}"] = world["routes"][f"https://www.sec.gov/y{n}"] = "{}"
+    for n in range(4):
+        common.http_get(f"https://data.sec.gov/x{n}", sec=True, min_interval=fund.SEC_INTERVAL, ttl=0)
+        common.http_get(f"https://www.sec.gov/y{n}", sec=True, min_interval=fund.SEC_INTERVAL, ttl=0)
+    stamps = sorted(t for t, url in world["times"] if "sec.gov" in url)
+    gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+    assert len(stamps) == 8 and min(gaps) >= fund.SEC_INTERVAL * 0.9

@@ -699,7 +699,9 @@ def http_get(
     host = urlparse(full_url).netloc
     last_problem = "no attempt made"
     for attempt in range(1, attempts + 1):
-        _pace(host, min_interval)
+        # SEC's fair-access limit is per user across all its hosts (data.sec.gov, www.sec.gov), so every SEC
+        # request shares one pacing key; other hosts are paced on their own.
+        _pace("sec.gov" if sec or host == "sec.gov" or host.endswith(".sec.gov") else host, min_interval)
         try:
             response = _requests_get(full_url, headers=headers, timeout=timeout)
         except requests.RequestException as exc:

@@ -17,10 +17,10 @@ synthetic HTML in the tests): the document's text is taken with html.parser.
   followed by a page number), so a cross-reference sentence such as "see Item 1A. Risk Factors, for ..." never
   starts the section. The end is the next "Item 1B", "Item 1C" or "Item 2" heading line. The longest candidate wins
   (the table of contents gives short ones). Page furniture at the very end (a "Table of Contents" link, a
-  "FORM 10-K 23" footer, a bare page number, a "Parts I and II" or "Notes to consolidated financial statements"
-  running header) is trimmed.
+  "FORM 10-K 23" footer, a bare page number, a "Parts I and II", "Financial Table of Contents" or "Notes to consolidated
+  financial statements" running header) is trimmed.
 - segments: the segment note in the financial statements. A start is a heading line naming segment information,
-  segment reporting, reportable segments or business segments that is either labelled as a note ("NOTE 15 — SEGMENT INFORMATION",
+  segment reporting, reportable segments, business segments or segments and related information that is either labelled as a note ("NOTE 15 — SEGMENT INFORMATION",
   "15. Segment Information") or comes after the Item 8 heading. A segment heading before Item 8 (MD&A's pointer,
   "SEGMENT INFORMATION / See Note 15 ...") is never the note. Labelled notes are preferred; the end is the next
   note or item heading, or the auditor's or management's internal-control report that follows the last note.
@@ -49,10 +49,11 @@ ITEM_1A = re.compile(r"^[ \t]*item\s*1a" + _DASH + r"risk\s+factors[ \t.]*(?:\d{
                      re.IGNORECASE | re.MULTILINE)
 ITEM_1A_END = re.compile(r"^[ \t]*item\s*(?:1b|1c|2)\b[^\n]{0,80}$", re.IGNORECASE | re.MULTILINE)
 ITEM_8 = re.compile(r"^[ \t]*item\s*8\b[^\n]{0,80}$", re.IGNORECASE | re.MULTILINE)
-SEGMENTS = re.compile(r"\b(?:segment\s+information|segment\s+reporting|reportable\s+segments|business\s+segments?)\b",
+SEGMENTS = re.compile(r"\b(?:segment\s+information|segment\s+reporting|reportable\s+segments|business\s+segments?|"
+                      r"segments\s+and\s+related\s+information)\b",
                       re.IGNORECASE)
 NOTE_LABEL = re.compile(r"^[ \t]*(?:note\s+\d{1,2}\b|\d{1,2}\.[ \t])", re.IGNORECASE)
-FURNITURE = re.compile(r"^(?:table\s+of\s+contents|.{0,40}\bform\s+10-k\b.{0,10}|page\s+\d+|\d{1,3}|"
+FURNITURE = re.compile(r"^(?:(?:financial\s+)?table\s+of\s+contents|.{0,40}\bform\s+10-k\b.{0,10}|page\s+\d+|\d{1,3}|"
                        r"parts?\s+[IV]{1,4}(?:\s*(?:,|and|&)\s*[IV]{1,4})*|"
                        r"notes\s+to\s+(?:the\s+)?consolidated\s+financial\s+statements)$", re.IGNORECASE)
 ITEM_ANY = re.compile(r"\n\s*item\s*\d{1,2}[a-c]?\b" + _DASH, re.IGNORECASE)
