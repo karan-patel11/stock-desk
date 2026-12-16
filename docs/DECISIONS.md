@@ -30,6 +30,8 @@
 | A8 | Default AI route chosen after measuring Claude Code vs API key on 15 runs each | ASSUMED (C5) |
 | A9 | Roundtable 3D: Three.js (vendored) room with 2D crew cutouts | ASSUMED |
 | A10 | Desktop shell: decided at the packaging phase (PROPOSED: Tauri plus a bundled Python sidecar) | OPEN |
+| A11 | Event contract: `docs/contracts/EVENTS.md` wins over the Roundtable v0 frontend's contract (`protocol.js`, `roundtable-events.md`). Phase F3 rewrites `web/protocol.js` to match EVENTS.md exactly, with strict field lists. The v0 build is kept under `web/legacy-roundtable-v0/` for reference only; nothing serves it | DECIDED (15 Dec) |
+| A12 | Verdicts must carry the disclaimer; `advice_scan` is `{checked, matches[]}` and must be checked and empty; FAIL results carry a CONTEXT §6 failure code. `doji purge --all` deletes the whole store (runs, events, verdicts, alerts, theories, graph, exposures, scorecard); `--run` deletes that run only | DECIDED (15 Dec) |
 
 ## Research and signals (D1–D8, record file 11)
 | # | Decision | Status |
@@ -56,6 +58,7 @@
 | T5 | Exposure tags come from the company's own filings (10-K risk factors, segments), with exact quotes | DECIDED (15 Dec) |
 
 ## Open (owner to decide)
+- Strict field lists (A11) vs EVENTS.md's "extra payload keys are allowed, and the page ignores them": if the page refuses unknown keys, EVENTS.md and `engine/events.py` must refuse them too (today they allow them, and trust results add `code`). Decide before F3.
 - Token streaming event (`report_delta`) for perceived speed: decide at frontend phase F3.
 - Desktop shell technology (A10).
 - Hedging views and trading-style profiles: requested, not designed.

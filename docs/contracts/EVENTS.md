@@ -1,6 +1,6 @@
 # Roundtable event contract (run events)
 
-Roundtable and the CLI render a run **only** from these events. Change this file, `web/spaces-core.js` and `engine/events.py` together, in one commit.
+Roundtable and the CLI render a run **only** from these events. Change this file, `engine/events.py` and the page's validator (`web/protocol.js`, rewritten in F3 to match this file; see DECISIONS.md) together, in one commit.
 
 ## Envelope
 ```json
@@ -20,20 +20,23 @@ Roundtable and the CLI render a run **only** from these events. Change this file
 | `fetch_done` | controller | `connector, status(ok\|no_data\|failed), entries[{id, fact, value, unit, period, source, source_tier, locator, url, derived_from, available_at}]` → `detail`. Split into several events when a payload would exceed 20 kB |
 | `model_call` | a role | `step(round1\|repair\|round2\|verdict\|human), bundle[E ids], purpose` → `ms, tokens_in, tokens_out` (sent when the call ends, as a second event with the same `step`) |
 | `report` | analyst | `text, stance{short, medium, long}` → `claims[{type: fact\|event\|analysis, text, value, unit, family, period, cite}]` |
-| `verification` | controller (Jev) | `role, round(1\|2\|human), results[{cite, claim, status: PASS\|FAIL, reason}]` → `crosschecks[{news_cite, filing: found\|none, move: {z, label}, note}]`, `unsupported_shift: bool` |
+| `verification` | controller (Jev) | `role, round(1\|2\|human), results[{cite, claim, status: PASS\|FAIL, reason}]` (a FAIL reason starts with a failure code, below; results may also carry `code`) → `crosschecks[{news_cite, filing: found\|none, move: {z, label}, note}]`, `unsupported_shift: bool` |
 | `question` | chief | `target, question, cites[E ids]` |
 | `answer` | analyst or chief | `text, cites` → `corrects(E id)`, `redirect(role)`, `stance` |
 | `interjection` | user | `kind(question\|command), text` → `target, command(pause\|resume\|verdict_now\|kill), routed_to, note(bool), user_evidence[E ids]` |
 | `paused` / `resumed` | controller | `reason(user\|rate_limited)` → `retry_after_s` |
 | `cap_hit` | controller | `cap(calls\|repair\|rounds\|human\|tokens), value` |
-| `verdict` | chief | `headline, horizons{short\|medium\|long: {direction, confidence, why}}, proofs[3 E ids], flips[{kind: metric_threshold\|indicator_state\|event\|narrative, text, ref}], disagreement, citations{verified, total, corrected}, advice_scan` → `not_enough_evidence: bool`, `disclaimer` |
+| `verdict` | chief | `headline, horizons{short\|medium\|long: {direction, confidence, why}}, proofs[3 E ids], flips[{kind: metric_threshold\|indicator_state\|event\|narrative, text, ref}], disagreement, citations{verified, total, corrected}, advice_scan{checked: bool, matches[]}, disclaimer` → `not_enough_evidence: bool` |
 | `run_failed` | controller | `error` (typed) → `detail` |
 | `run_finished` | controller | `calls, tokens_in, tokens_out, cost_usd` (nulls allowed) → `ms_total, ms_by_step{}` |
 
 Rules:
 - `confidence` values come from code only: `low | medium | high`, or `null` when `not_enough_evidence`.
 - `[E12]` inside any text renders as a clickable evidence chip.
-- Every verdict carries "Research only, not financial advice."
+- Every verdict carries `disclaimer` containing "Research only, not financial advice." (required; a verdict without it is refused).
+- `advice_scan` is `{checked: bool, matches: [phrase]}`: whether code scanned the verdict's user-facing text, and the advice phrases found. A verdict is written only with `checked: true` and `matches: []`; anything else is refused (fail closed).
+- **Failure codes** (CONTEXT §6), the only ones a FAIL result may carry, as `"<code>: <detail>"` in `reason` and, when present, in `code`:
+  `off_small` (value within 10% of the stored one) · `off_large` · `unit_swap` · `wrong_fact` · `wrong_period` · `missing_id` · `uncited` · `advice`.
 - No other types. **Open:** `report_delta` (token streaming) may be added in phase F3, only with owner approval.
 
 ## Endpoints (local server, 127.0.0.1)

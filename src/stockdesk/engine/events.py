@@ -61,7 +61,7 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "paused": ("reason",),
     "resumed": ("reason",),
     "cap_hit": ("cap", "value"),
-    "verdict": ("headline", "horizons", "proofs", "flips", "disagreement", "citations", "advice_scan"),
+    "verdict": ("headline", "horizons", "proofs", "flips", "disagreement", "citations", "advice_scan", "disclaimer"),
     "run_failed": ("error",),
     "run_finished": ("calls", "tokens_in", "tokens_out", "cost_usd"),
 }
@@ -312,10 +312,16 @@ def _check_payload(type_: str, actor: str, p: dict[str, Any]) -> None:
     elif type_ == "verification":
         _one_of(p, "role", ROLES, w)
         _one_of(p, "round", ROUNDS, w)
+        from .trust import FAILURE_REASONS   # the failure codes live with the verifier
         for i, r in enumerate(_objects(p["results"], f"{w}.results")):
             _one_of(r, "status", RESULT_STATUS, f"{w}.results[{i}]")
             if not isinstance(r.get("cite", ""), str) or not isinstance(r.get("reason", ""), str):
                 raise _bad(f"{w}.results[{i}]: cite and reason must be strings")
+            if r["status"] == "FAIL":
+                code = str(r.get("reason", "")).split(":", 1)[0]
+                if code not in FAILURE_REASONS or r.get("code", code) != code:
+                    raise _bad(f"{w}.results[{i}]: a FAIL reason must start with a failure code "
+                               f"({', '.join(FAILURE_REASONS)}), and code must match it")
         if "crosschecks" in p:
             for i, c in enumerate(_objects(p["crosschecks"], f"{w}.crosschecks")):
                 _one_of(c, "filing", FILING_CHECK, f"{w}.crosschecks[{i}]")
@@ -404,9 +410,16 @@ def _check_verdict(p: dict[str, Any]) -> None:
     if (not isinstance(c, dict) or not all(_count(c.get(k)) for k in ("verified", "total", "corrected"))
             or c["verified"] > c["total"]):
         raise _bad(f"{w}.citations must be {{verified, total, corrected}} counts with verified <= total")
-    # Rule 3: research, not advice. The disclaimer is required here, and the user-facing prose is scanned again.
-    if DISCLAIMER not in str(p.get("disclaimer", "")):
+    # Rule 3: research, not advice. The disclaimer is required, the controller's scan must have run clean, and the
+    # user-facing prose is scanned again here.
+    if not isinstance(p["disclaimer"], str) or DISCLAIMER not in p["disclaimer"]:
         raise _bad(f"{w}.disclaimer must say {DISCLAIMER!r}")
+    scan = p["advice_scan"]
+    if (not isinstance(scan, dict) or not isinstance(scan.get("checked"), bool)
+            or not isinstance(scan.get("matches"), list)):
+        raise _bad(f"{w}.advice_scan must be {{checked: bool, matches: []}}")
+    if not scan["checked"] or scan["matches"]:
+        raise _bad(f"{w}.advice_scan must be checked with no matches")
     advice = verify.advice_matches("\n".join(prose))
     if advice:
         raise _bad(f"{w} contains advice wording: {', '.join(sorted({m['phrase'] for m in advice}))}")
@@ -666,7 +679,8 @@ class EventLog:
 
     # ---- purge (FR-23) -------------------------------------------------
     def purge(self, run_id: str | None = None) -> int:
-        """Delete run data (runs, events, verdicts). Alerts, theories, graph, exposures and the scorecard are kept."""
+        """purge(run_id) (`--run`): that run's events, run row and verdict only. purge() (`--all`): every table in
+        the store, including alerts, theories, the graph, exposures and the scorecard. Returns events deleted."""
         with self._write() as conn:
             if run_id:
                 n = conn.execute("DELETE FROM events WHERE run_id = ?", (run_id,)).rowcount
@@ -674,8 +688,9 @@ class EventLog:
                 conn.execute("DELETE FROM verdicts WHERE run_id = ?", (run_id,))
             else:
                 n = conn.execute("DELETE FROM events").rowcount
-                conn.execute("DELETE FROM runs")
-                conn.execute("DELETE FROM verdicts")
+                for table in ("graph_links", "graph_nodes", "runs", "verdicts", "alerts", "theories", "exposures",
+                              "scorecard"):
+                    conn.execute(f"DELETE FROM {table}")   # links before nodes (foreign key)
         return n
 
 

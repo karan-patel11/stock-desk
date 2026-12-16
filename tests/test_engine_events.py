@@ -32,7 +32,7 @@ VERDICT = {
     "flips": [{"kind": "metric_threshold", "text": "Gross margin falls back below its year-ago level", "ref": "E1"}],
     "disagreement": "none",
     "citations": {"verified": 9, "total": 10, "corrected": 1},
-    "advice_scan": "PASS",
+    "advice_scan": {"checked": True, "matches": []},
     "disclaimer": "Research only, not financial advice.",
 }
 # One valid payload per type (EVENTS.md required fields).
@@ -147,11 +147,45 @@ def test_bad_values_are_refused(type_, change, message):
     ({"citations": {"verified": 11, "total": 10, "corrected": 0}}, "verified <= total"),
     ({"flips": [{"kind": "vibes", "text": "x"}]}, "kind"),
     ({"disclaimer": None}, "disclaimer"),
+    ({"disclaimer": "For information."}, "disclaimer"),
+    ({"advice_scan": "PASS"}, "advice_scan must be"),
+    ({"advice_scan": {"checked": False, "matches": []}}, "checked with no matches"),
+    ({"advice_scan": {"checked": True, "matches": ["buy"]}}, "checked with no matches"),
     ({"headline": "A strong buy on margins"}, "advice wording"),
     ({"flips": [{"kind": "event", "text": "Price target raised"}]}, "advice wording"),
 ])
 def test_verdict_rules(change, message):
     bad("verdict", "chief", dict(VERDICT, **change), message)
+
+
+def test_verdict_without_disclaimer_is_missing_a_required_key():
+    payload = {k: v for k, v in VERDICT.items() if k != "disclaimer"}
+    bad("verdict", "chief", payload, "missing disclaimer")
+
+
+@pytest.mark.parametrize("result, ok", [
+    ({"cite": "E1", "claim": "15.0B", "status": "FAIL", "reason": "off_large: 21.0% from the stored 12.4B"}, True),
+    ({"cite": "E1", "claim": "15.0B", "status": "FAIL", "reason": "off_large: x", "code": "off_large"}, True),
+    ({"cite": "E1", "claim": "15.0B", "status": "FAIL", "reason": "value_differs"}, False),
+    ({"cite": "E1", "claim": "15.0B", "status": "FAIL", "reason": "wrong_value: x"}, False),
+    ({"cite": "E1", "claim": "15.0B", "status": "FAIL", "reason": "off_large: x", "code": "off_small"}, False),
+])
+def test_fail_results_carry_a_failure_code(result, ok):
+    payload = dict(VALID["verification"][1], results=[result])
+    if ok:
+        assert events.validate("verification", "controller", payload) == "controller"
+    else:
+        bad("verification", "controller", payload, "failure code")
+
+
+def test_trust_results_are_valid_verification_results(run_id):
+    from stockdesk.engine import trust
+    eid = common.write_evidence(run_id, tool="t.py", fact="Revenue, NKE", value=12_400_000_000, unit="USD",
+                                period="2025-06-01/2025-08-31", source="fixture", url="", locator="x",
+                                source_tier="T1")["id"]
+    out = trust.check_report(run_id, f"Revenue was 15.0B [{eid}] and 3.3B.")
+    payload = {"role": "fundamental", "round": 1, "results": out["results"]}
+    assert out["failures"] and events.validate("verification", "controller", payload) == "controller"
 
 
 def test_verdict_with_not_enough_evidence():
@@ -490,15 +524,47 @@ def test_alerts_need_real_sources(log, run_id):
         log.add_alert("A-20261215-02", "NKE", "rumor", "high", "x", run_id, [eid])
 
 
-def test_purge_keeps_store_tables(log, run_id):
-    run = started(log)
-    log.save_verdict(run, "NKE", None, None, None, {"x": 1})
+def _fill_store(log, run_id):
     eid = common.write_evidence(run_id, tool="t.py", fact="Move", value=1.0, unit="z", period="2026-12-14",
                                 source="fixture", url="", locator="x", source_tier="T2")["id"]
     log.add_alert("A1", "NKE", "move", "low", "x", run_id, [eid])
+    with log._conn() as conn:
+        conn.executemany("INSERT INTO graph_nodes (id, label, grp) VALUES (?,?,?)",
+                         [("X", "X", "company"), ("Y", "Y", "company")])
+        conn.execute("INSERT INTO graph_links (id, src, dst, type, status, source) VALUES "
+                     "('L1','X','Y','owns','approved','13D')")
+        conn.execute("INSERT INTO theories (id, holding, run, trigger, chain_type, chain, effects, direction, impact, "
+                     "watch, window_days, status, opened) VALUES ('T1','X','r','[\"E1\"]','c','[]','[]','unclear',"
+                     "'not measured','[]',30,'open','t')")
+        conn.execute("INSERT INTO exposures (ticker, factor, quote, filing, factors_version) "
+                     "VALUES ('Y','weather','Weather matters.','10-K','v1')")
+        conn.execute("INSERT INTO scorecard (chain_type, hits, total, updated) VALUES ('c', 1, 2, 't')")
+
+
+STORE = ("alerts", "theories", "graph_nodes", "graph_links", "exposures", "scorecard")
+
+
+def _counts(log):
+    with log._conn() as conn:
+        return {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in STORE + ("runs", "verdicts")}
+
+
+def test_purge_run_is_run_only(log, run_id):
+    run, other = started(log), started(log, "r-20261215-02")
+    log.save_verdict(run, "NKE", None, None, None, {"x": 1})
+    _fill_store(log, run_id)
     assert log.purge(run) == 1
     assert log.events(run) == [] and log.run_info(run) is None and log.verdicts() == []
-    assert len(log.alerts()) == 1
+    assert len(log.events(other)) == 1
+    assert all(_counts(log)[t] >= 1 for t in STORE)
+
+
+def test_purge_all_deletes_everything(log, run_id):
+    run = started(log)
+    log.save_verdict(run, "NKE", None, None, None, {"x": 1})
+    _fill_store(log, run_id)
+    assert log.purge() == 1
+    assert _counts(log) == {t: 0 for t in STORE + ("runs", "verdicts")}
 
 
 def test_shared_follows_the_home(monkeypatch, tmp_path):
