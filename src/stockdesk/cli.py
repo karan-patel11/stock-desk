@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import sys
+from pathlib import Path
 from typing import Sequence
 
 from . import __version__, common
@@ -31,14 +32,20 @@ DATA_TOOLS = {
 SETUP_COMMANDS = {"init": "init", "doctor": "doctor", "template": "template"}
 
 
+def _prog() -> str:
+    """`doji` is an alias of `stockdesk` (same entry point); help and version name whichever was typed."""
+    return "doji" if Path(sys.argv[0] or "").name == "doji" else "stockdesk"
+
+
 def _parser() -> argparse.ArgumentParser:
     commands = list(DATA_TOOLS) + list(SETUP_COMMANDS)
+    prog = _prog()
     parser = common.ContractParser(
-        prog="stockdesk",
-        description="Stock Desk research tools. Research only, not financial advice.",
-        epilog="Run 'stockdesk <command> --help' for a command's arguments.",
+        prog=prog,
+        description="DOJI (Stock Desk) research tools. Research only, not financial advice.",
+        epilog=f"Run '{prog} <command> --help' for a command's arguments.",
     )
-    parser.add_argument("--version", action="version", version=f"stockdesk {__version__}")
+    parser.add_argument("--version", action="version", version=f"{prog} {__version__}")
     parser.add_argument("command", metavar="command", help="one of: " + ", ".join(commands))
     return parser
 

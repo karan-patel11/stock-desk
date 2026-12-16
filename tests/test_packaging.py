@@ -128,6 +128,20 @@ def test_version(capsys):
     assert capsys.readouterr().out.strip() == f"stockdesk {stockdesk.__version__}"
 
 
+def test_doji_is_an_alias_of_stockdesk():
+    scripts = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["scripts"]
+    assert scripts["doji"] == scripts["stockdesk"] == "stockdesk.cli:main"
+
+
+def test_doji_names_itself_in_help_and_version(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["/usr/local/bin/doji"])
+    assert cli.main(["--help"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("usage: doji") and "Research only, not financial advice." in out
+    assert cli.main(["--version"]) == 0
+    assert capsys.readouterr().out.strip() == f"doji {stockdesk.__version__}"
+
+
 def _subprocess_env(home: Path) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("STOCKDESK_")}
     env.update(STOCKDESK_HOME=str(home), HOME=str(home), PYTHONPATH=str(ROOT / "src"))

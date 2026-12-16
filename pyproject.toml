@@ -20,6 +20,7 @@ dev = ["pytest>=8.0"]
 
 [project.scripts]
 stockdesk = "stockdesk.cli:main"
+doji = "stockdesk.cli:main"   # DOJI alias; the package stays stockdesk until the rename (A7)
 
 [tool.setuptools.dynamic]
 version = { attr = "stockdesk.__version__" }
