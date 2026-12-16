@@ -128,16 +128,16 @@ def _day(row: dict[str, Any]) -> str:
     return str(row.get("accepted") or row.get("filed") or "")[:10]
 
 
-def _filings(ticker: str, since: str | None = None) -> tuple[str, list[dict[str, Any]], str, str]:
-    """(CIK, filing rows, the submissions URL, fetched_at). Shared by move, precedent, deals and filings so the SEC
-    submissions document is read in one place.
+SUCCESSION_FORMS = {"8-K12B", "8-K12B/A", "8-K12G3", "8-K12G3/A"}   # a successor issuer's first registration
+MAX_LINK_HOPS = 3
 
-    SEC lists about the newest 1,000 filings under filings.recent and the rest in older-filings pages
-    (filings.files: name, filingFrom, filingTo). With `since` (YYYY-MM-DD), every page that holds a filing on or
-    after `since` is read too, so the rows reach back to `since` or to the start of the company's history. A page
-    that cannot be read fails the call (source_unavailable): rows that silently stop short are never returned.
-    Without `since` only the recent block is read."""
-    cik, _title = fund.resolve_cik(ticker)
+
+predecessor_link = fund.predecessor_link   # lives in fund.py (move imports fund, not the reverse)
+
+
+def _cik_rows(cik: str, since: str | None) -> tuple[list[dict[str, Any]], str, str]:
+    """One CIK's filing rows (each tagged with that CIK), its submissions URL and fetch time. With `since`, older-filings
+    pages are read until the rows reach it; an unreadable page fails the call (source_unavailable)."""
     url = fund.SUBMISSIONS_URL.format(cik=cik)
     result = common.http_get(url, sec=True, min_interval=fund.SEC_INTERVAL, ttl=3600)
     try:
@@ -147,25 +147,72 @@ def _filings(ticker: str, since: str | None = None) -> tuple[str, list[dict[str,
         raise ToolError("source_unavailable", "SEC submissions: no filings.recent block") from exc
     rows = _rows(recent, "filings.recent")
     oldest = min((_day(r) for r in rows if _day(r)), default="")
-    if since is None or (rows and oldest <= since):
-        return cik, rows, url, result.fetched_at
-    pages = block.get("files") or []
-    if not isinstance(pages, list):
-        raise ToolError("source_unavailable", "SEC submissions: filings.files is not a list")
-    for page in sorted(pages, key=lambda p: str(p.get("filingTo", "")) if isinstance(p, dict) else "", reverse=True):
-        if (not isinstance(page, dict) or not _PAGE_NAME.match(str(page.get("name", "")))
-                or not common.DATE_RE.match(str(page.get("filingTo", "")))):
-            raise ToolError("source_unavailable", f"SEC submissions: unexpected older-filings entry {page!r}"[:300])
-        if page["filingTo"] < since:
-            continue   # every filing on this page is older than needed
-        older = common.http_get(SUBMISSIONS_PAGE_URL.format(name=page["name"]), sec=True,
-                                min_interval=fund.SEC_INTERVAL, ttl=PAGE_TTL)
-        try:
-            columns = json.loads(older.text)
-        except json.JSONDecodeError as exc:
-            raise ToolError("source_unavailable", f"SEC submissions page {page['name']}: not JSON") from exc
-        rows += _rows(columns, page["name"])
-    return cik, rows, url, result.fetched_at
+    if since is not None and not (rows and oldest <= since):
+        pages = block.get("files") or []
+        if not isinstance(pages, list):
+            raise ToolError("source_unavailable", "SEC submissions: filings.files is not a list")
+        for page in sorted(pages, key=lambda p: str(p.get("filingTo", "")) if isinstance(p, dict) else "", reverse=True):
+            if (not isinstance(page, dict) or not _PAGE_NAME.match(str(page.get("name", "")))
+                    or not common.DATE_RE.match(str(page.get("filingTo", "")))):
+                raise ToolError("source_unavailable", f"SEC submissions: unexpected older-filings entry {page!r}"[:300])
+            if page["filingTo"] < since:
+                continue   # every filing on this page is older than needed
+            older = common.http_get(SUBMISSIONS_PAGE_URL.format(name=page["name"]), sec=True,
+                                    min_interval=fund.SEC_INTERVAL, ttl=PAGE_TTL)
+            try:
+                columns = json.loads(older.text)
+            except json.JSONDecodeError as exc:
+                raise ToolError("source_unavailable", f"SEC submissions page {page['name']}: not JSON") from exc
+            rows += _rows(columns, page["name"])
+    for r in rows:
+        r["cik"] = cik
+    return rows, url, result.fetched_at
+
+
+def _filings(ticker: str, since: str | None = None) -> tuple[str, list[dict[str, Any]], str, str]:
+    """(CIK, filing rows, the submissions URL, fetched_at). Shared by move, precedent, deals and filings so the SEC
+    submissions document is read in one place. Every row carries the CIK it was filed under ("cik"); build URLs from
+    the row's CIK, never the ticker's.
+
+    SEC lists about the newest 1,000 filings under filings.recent and the rest in older-filings pages
+    (filings.files: name, filingFrom, filingTo). With `since` (YYYY-MM-DD), every page that holds a filing on or
+    after `since` is read too, so the rows reach back to `since` or to the start of the company's history. A page
+    that cannot be read fails the call (source_unavailable): rows that silently stop short are never returned.
+    Without `since` only the recent block is read.
+
+    Successor issuers (DECISIONS A26): when the rows start after `since` and config/cik_predecessors.json links the
+    CIK to a predecessor, the predecessor's filings before the link's effective date are added (rows tagged "via" with
+    the reorganization filing's accession), following up to MAX_LINK_HOPS links. With no link, a record that starts
+    with an 8-K12B/8-K12G3 after `since` fails as no_data "history under predecessor issuer", never a short list."""
+    cik, _title = fund.resolve_cik(ticker)
+    rows, url, fetched_at = _cik_rows(cik, since)
+    if since is None:
+        return cik, rows, url, fetched_at
+    current, hops, cutoff = cik, 0, None
+    while True:
+        part = [r for r in rows if r["cik"] == current]
+        oldest = min((_day(r) for r in part if _day(r)), default="")
+        if part and oldest <= since:
+            break
+        link = predecessor_link(current)
+        if link is None:
+            succession = sorted(_day(r) for r in part if str(r.get("form", "")).upper() in SUCCESSION_FORMS)
+            if succession:
+                raise ToolError("no_data", f"history under predecessor issuer: {ticker}'s SEC record (CIK {current}) "
+                                           f"starts with a successor registration ({succession[0]}), so filings "
+                                           f"before then are under an earlier CIK; add a sourced link to "
+                                           "config/cik_predecessors.json (DECISIONS A26)")
+            break
+        hops += 1
+        if hops > MAX_LINK_HOPS:
+            raise ToolError("bad_input", f"config/cik_predecessors.json: more than {MAX_LINK_HOPS} links from CIK {cik}")
+        cutoff = link["effective"] if cutoff is None else min(cutoff, link["effective"])
+        older, _u, _f = _cik_rows(link["predecessor"], since)
+        for r in older:
+            r["via"] = link["accession"]
+        rows += [r for r in older if _day(r) and _day(r) < cutoff]
+        current = link["predecessor"]
+    return cik, rows, url, fetched_at
 
 
 def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, list[str], dict[str, Any]]:
@@ -237,7 +284,7 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
         fid = ev(fact=f"8-K {f['accession']} ({ticker}): items {';'.join(f['codes'])}; "
                       f"label {f['group']} ({'news' if f['is_news'] else 'not news'})",
                  value=f["group"], unit="label", period=f["session"] or "after the last session",
-                 source=SEC_SOURCE, url=FILING_URL.format(cik=int(cik), acc=acc),
+                 source=SEC_SOURCE, url=FILING_URL.format(cik=int(f.get("cik") or cik), acc=acc),
                  locator=f"accepted {f['accepted_local']} (SEC stamp {f['accepted']} UTC); 16:00 New York cutoff; "
                          f"tags approved by {tags['approved_by']}",
                  retrieved_at=sec_at, source_tier="T1", available_at=common.sec_accepted_utc(f["accepted"]))

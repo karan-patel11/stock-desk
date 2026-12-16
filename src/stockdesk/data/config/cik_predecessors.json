@@ -1,0 +1,11 @@
+{
+ "_note": "DECISIONS A26. Links a successor issuer's SEC CIK to its predecessor's, each with its source: the reorganization filing (accession, SEC URL, quoted wording). SEC connectors follow history across a link: the predecessor's filings dated before 'effective' are added. With no link, a record starting with an 8-K12B/8-K12G3 fails as 'history under predecessor issuer'.",
+ "links": [
+  {"ticker": "XOM", "successor": "0002115436", "successor_name": "ExxonMobil Holdings Corp",
+   "predecessor": "0000034088", "predecessor_name": "EXXON MOBIL CORP", "effective": "2026-07-01",
+   "form": "8-K12B", "accession": "0001193125-26-291990",
+   "url": "https://www.sec.gov/Archives/edgar/data/2115436/000119312526291990/d71068d8k12b.htm",
+   "quote": "On July 1, 2026, Exxon Mobil Corporation, a New Jersey corporation and the predecessor registrant (“ExxonMobil”), completed its previously announced redomiciliation reorganization",
+   "checked": "15 Dec 2026: the 8-K12B names the predecessor; SEC's company record for CIK 0000034088 is EXXON MOBIL CORP (25-NSE delisting filed 2 Jul 2026)"}
+ ]
+}

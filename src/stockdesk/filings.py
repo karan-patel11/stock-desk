@@ -210,6 +210,7 @@ def main(argv: Sequence[str]) -> tuple[str | None, list[str], dict[str, Any]]:
     row = tenk[-1]
     accepted = common.sec_accepted_utc(row["accepted"])
     acc = row["accession"].replace("-", "")
+    cik = row.get("cik") or cik   # a predecessor issuer's 10-K lives under its own CIK (DECISIONS A26)
     url = DOC_URL.format(cik=int(cik), acc=acc, doc=row["primary_doc"])
     result = common.http_get(url, sec=True, min_interval=fund.SEC_INTERVAL, ttl=FILING_TTL)
     text = html_text(result.text)
@@ -235,7 +236,8 @@ def main(argv: Sequence[str]) -> tuple[str | None, list[str], dict[str, Any]]:
             run, tool=TOOL, fact=f"10-K {label} text, {ticker} (report date {row.get('report_date') or 'unknown'})",
             value=stored, unit="document", period=row.get("report_date") or accepted[:10],
             source="SEC EDGAR 10-K primary document", url=url,
-            locator=f"accession {row['accession']}; characters {span[0]}..{span[1]} of the document text; "
+            locator=(f"filed under predecessor CIK {cik} (link: reorganization filing {row['via']}); "
+                     if row.get("via") else "") + f"accession {row['accession']}; characters {span[0]}..{span[1]} of the document text; "
                     f"{len(body)} characters; sha256 {digest}",
             source_tier="T1", retrieved_at=result.fetched_at, available_at=accepted)
         ids.append(entry["id"])

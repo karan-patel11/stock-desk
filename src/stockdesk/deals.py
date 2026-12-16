@@ -75,7 +75,7 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
         if kind is None:
             continue
         acc = row["accession"].replace("-", "")
-        url = move.FILING_URL.format(cik=int(cik), acc=acc)
+        url = move.FILING_URL.format(cik=int(row.get("cik") or cik), acc=acc)
         entry = common.write_evidence(
             run, tool=TOOL, fact=f"{kind[1]} filed, {ticker} (accession {row['accession']})",
             value=kind[1], unit="form", period=accepted[:10], source=f"SEC EDGAR submissions ({row['form']})",

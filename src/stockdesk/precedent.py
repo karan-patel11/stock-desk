@@ -91,8 +91,8 @@ def earnings_filings(ticker: str, today_text: str, lookback_days: int = EARNINGS
         if label is None or EARNINGS_ITEM not in label["codes"] or accepted is None:
             continue
         acc = r["accession"].replace("-", "")
-        out.append({**r, **label, "accepted_utc": accepted, "cik": cik,
-                    "url": move.FILING_URL.format(cik=int(cik), acc=acc)})
+        out.append({**r, **label, "accepted_utc": accepted, "cik": r.get("cik") or cik,
+                    "url": move.FILING_URL.format(cik=int(r.get("cik") or cik), acc=acc)})
     if not out:
         raise ToolError("no_data", f"no 8-K item {EARNINGS_ITEM} filings for {ticker} since {since}")
     out.sort(key=lambda f: (f["accepted_utc"], f["accession"]))
@@ -235,6 +235,8 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
             f = sec_events[event]
             merged = "".join(f"; merged as the same event (A24, within {MERGE_SESSIONS} sessions): accession "
                              f"{m['accession']}, accepted {m['accepted']}, session {m['session']}" for m in f["merged"])
+            if f.get("via"):   # DECISIONS A26: filed under the predecessor issuer's CIK
+                merged += f"; filed under predecessor CIK {f['cik']} (link: reorganization filing {f['via']})"
             event_id = record(f"Earnings 8-K (item {EARNINGS_ITEM}) reaction session for {ticker}", event, "date", event,
                               move.SEC_SOURCE, url,
                               f"accession {f['accession']}, accepted {f['accepted_local']} (SEC stamp {f['accepted']} "

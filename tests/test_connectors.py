@@ -651,3 +651,97 @@ def test_item_1a_trims_a_part_running_header_at_the_end(world, run_id):
     assert risk.startswith("Item 1A. Risk Factors.")
     assert risk.rstrip().endswith("reduce our margins.")       # "31" and "Parts I and II" trimmed
     assert "\nPart I\n" in risk                                  # running headers inside the section stay as filed
+
+
+# ---------------- DECISIONS A26: successor issuers follow sourced links to the predecessor CIK -----------------------
+
+PRED10, PRED = "0000999999", "999999"
+SUCCESSOR_ROWS = [("8-K12B", "2026-09-01T12:00:00.000Z", "1.01;2.01;9.01", "", ""),
+                  ("8-K", "2026-10-15T20:30:00.000Z", "2.02;9.01", "", "")]
+LINK = {"ticker": "TSTCO", "successor": CIK10, "predecessor": PRED10, "effective": "2026-09-01", "form": "8-K12B",
+        "accession": "0001234567-26-000000", "url": "https://www.sec.gov/Archives/edgar/data/1234567/x/d8k12b.htm",
+        "quote": "Test Footwear Co, the predecessor registrant, completed its reorganization"}
+
+
+def successor(world, home, link=LINK):
+    """TSTCO's CIK now starts with an 8-K12B on 2026-09-01; its older filings (FILINGS) are under PRED."""
+    world["routes"][fund.SUBMISSIONS_URL.format(cik=CIK10)] = submissions(SUCCESSOR_ROWS)
+    world["routes"][fund.SUBMISSIONS_URL.format(cik=PRED10)] = submissions(FILINGS)
+    world["routes"][filings.DOC_URL.format(cik=int(PRED), acc="000123456726000008", doc=DOC)] = TENK_HTML
+    (home / "config" / "cik_predecessors.json").write_text(json.dumps({"links": [link] if link else []}))
+
+
+def test_precedent_follows_history_into_the_predecessor_cik(world, run_id, _isolated_home):
+    successor(world, _isolated_home)
+    _, _, data = precedent.main(["TSTCO", "--from-8k", "--run", run_id])
+    urls = [e["url"] for e in data["events"]]
+    assert len(urls) == 7
+    assert all(f"/data/{PRED}/" in u for u in urls[:6]) and f"/data/{CIK}/" in urls[-1]
+    first = common.read_evidence(run_id, data["events"][0]["id"])
+    assert f"predecessor CIK {PRED10}" in first["locator"] and LINK["accession"] in first["locator"]
+
+
+def test_filings_reads_the_predecessors_10k_under_its_own_cik(world, run_id, _isolated_home):
+    successor(world, _isolated_home)
+    _, ids, data = filings.main(["TSTCO", "--run", run_id])
+    assert f"/data/{PRED}/" in data["url"] and data["cik"] == PRED10
+    assert filings.read_part(PRED10, data["accession"], "item_1a").startswith("Item 1A. Risk Factors")
+    assert "predecessor CIK" in common.read_evidence(run_id, ids[0])["locator"]
+
+
+def test_predecessor_filings_after_the_effective_date_are_left_out(world, run_id, _isolated_home):
+    successor(world, _isolated_home)
+    from stockdesk import move
+    _cik, rows, _u, _f = move._filings("TSTCO", since="2024-01-01")
+    pred = [r for r in rows if r["cik"] == PRED10]
+    assert pred and max(r["accepted"][:10] for r in pred) < "2026-09-01"           # the 2026-10-01 13D is dropped
+    assert {r["via"] for r in pred} == {LINK["accession"]}
+    assert all(r["cik"] == CIK10 for r in rows if "via" not in r)
+
+
+@pytest.mark.parametrize("tool", ["precedent", "filings", "deals"])
+def test_no_link_is_history_under_predecessor_not_a_short_sample(world, run_id, _isolated_home, tool):
+    successor(world, _isolated_home, link=None)
+    argv = {"precedent": ["TSTCO", "--from-8k"], "filings": ["TSTCO"], "deals": ["TSTCO", "--days", "1825"]}[tool]
+    module = {"precedent": precedent, "filings": filings, "deals": deals}[tool]
+    with pytest.raises(ToolError) as caught:
+        module.main(argv + ["--run", run_id])
+    assert caught.value.code == "no_data" and "history under predecessor issuer" in caught.value.detail
+
+
+def test_a_window_inside_the_successors_record_needs_no_link(world, run_id, _isolated_home):
+    successor(world, _isolated_home, link=None)
+    from stockdesk import move
+    _cik, rows, _u, _f = move._filings("TSTCO", since="2026-09-15")
+    assert {r["cik"] for r in rows} == {CIK10}
+
+
+@pytest.mark.parametrize("drop", ["quote", "accession", "url", "predecessor", "effective"])
+def test_a_link_without_its_source_is_refused(world, run_id, _isolated_home, drop):
+    successor(world, _isolated_home, link={k: v for k, v in LINK.items() if k != drop})
+    with pytest.raises(ToolError) as caught:
+        filings.main(["TSTCO", "--run", run_id])
+    assert caught.value.code == "bad_input"
+
+
+def test_fund_merges_predecessor_facts_filed_before_the_link(world, run_id, _isolated_home, fixtures_dir):
+    successor(world, _isolated_home, link=dict(LINK, effective="2026-10-01"))
+    world["routes"][fund.FACTS_URL.format(cik=CIK10)] = json.dumps({"facts": {"us-gaap": {}}})
+    world["routes"][fund.FACTS_URL.format(cik=PRED10)] = (fixtures_dir / "synthetic_companyfacts_tstco.json").read_text()
+    _, ids, data = fund.main(["TSTCO", "--quarters", "4", "--run", run_id])
+    entries = [common.read_evidence(run_id, i) for i in ids]
+    sec_facts = [e for e in entries if e["source"].startswith("SEC EDGAR companyfacts,")]
+    assert sec_facts and all(e["url"] == fund.FACTS_URL.format(cik=PRED10) for e in sec_facts)
+    late = {i["accn"] for t in json.loads((fixtures_dir / "synthetic_companyfacts_tstco.json").read_text())
+            ["facts"]["us-gaap"].values() for u in t["units"].values() for i in u if i["filed"] >= "2026-10-01"}
+    assert late and not any(a in e["locator"] for e in sec_facts for a in late)   # nothing filed after the link
+
+
+def test_fund_without_a_link_says_history_under_predecessor(world, run_id, _isolated_home):
+    successor(world, _isolated_home, link=None)
+    try:
+        _, _, data = fund.main(["TSTCO", "--quarters", "4", "--run", run_id])
+    except ToolError:
+        pytest.fail("fund keeps what the successor filed; the gap is reported, not raised")
+    assert any(u["metric"] == "history" and "history under predecessor issuer" in u["reason"]
+               for u in data["unavailable"])

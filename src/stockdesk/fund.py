@@ -20,6 +20,7 @@ Rules this tool enforces:
 from __future__ import annotations
 
 import json
+import re
 import sys
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -149,6 +150,45 @@ def company_sic(ticker: str) -> int | None:
         return int(sic) if sic not in (None, "") else None
     except (TypeError, ValueError):
         return None
+
+
+SUCCESSION_FORMS = {"8-K12B", "8-K12B/A", "8-K12G3", "8-K12G3/A"}   # a successor issuer's first registration
+_CIK10 = re.compile(r"^\d{10}$")
+
+
+def predecessor_link(cik: str) -> dict[str, Any] | None:
+    """The sourced link from a successor CIK to its predecessor in config/cik_predecessors.json (DECISIONS A26), or
+    None. A link without its source (accession, SEC URL, quoted wording) or with a malformed CIK or date is refused."""
+    links = common.load_config("cik_predecessors.json").get("links") or []
+    if not isinstance(links, list):
+        raise ToolError("bad_input", "config/cik_predecessors.json: links must be a list")
+    for link in links:
+        if not isinstance(link, dict) or link.get("successor") != cik:
+            continue
+        if (not _CIK10.match(str(link.get("predecessor", ""))) or not common.DATE_RE.match(str(link.get("effective", "")))
+                or not str(link.get("accession", "")).strip() or not str(link.get("quote", "")).strip()
+                or not str(link.get("url", "")).startswith("https://www.sec.gov/")):
+            raise ToolError("bad_input", f"config/cik_predecessors.json: link for {cik} lacks a predecessor CIK, an "
+                                         "effective date or its source (accession, SEC url, quote)")
+        return link
+    return None
+
+
+def merge_gaap(own: dict[str, Any], pred: dict[str, Any], effective: str) -> tuple[dict[str, Any], set[str]]:
+    """us-gaap facts of a successor plus its predecessor's facts filed before `effective` (DECISIONS A26), and the
+    accession numbers taken from the predecessor. dedupe() then keeps the latest filing per period as usual."""
+    merged: dict[str, Any] = {tag: {"units": {u: list(v) for u, v in (node.get("units") or {}).items()}}
+                              for tag, node in own.items() if isinstance(node, dict)}
+    taken: set[str] = set()
+    for tag, node in pred.items():
+        if not isinstance(node, dict):
+            continue
+        units = merged.setdefault(tag, {"units": {}})["units"]
+        for unit, items in (node.get("units") or {}).items():
+            keep = [i for i in items if isinstance(i, dict) and str(i.get("filed", "")) < effective]
+            units.setdefault(unit, []).extend(keep)
+            taken |= {str(i.get("accn", "")) for i in keep}
+    return merged, taken
 
 
 def extract_facts(us_gaap: dict[str, Any], tag: str, sec_unit: str) -> list[Fact]:
@@ -282,15 +322,38 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
     facts_url = FACTS_URL.format(cik=cik)
     facts_result = common.http_get(facts_url, sec=True, min_interval=SEC_INTERVAL)
     facts_doc = _json(facts_result.text, "SEC companyfacts")
-    us_gaap = facts_doc.get("facts", {}).get("us-gaap")
+    us_gaap = facts_doc.get("facts", {}).get("us-gaap") or {}
+    accepted = acceptance_times(sub)
+    from_predecessor: set[str] = set()
+    history_note = None
+    link = predecessor_link(cik)
+    if link:   # DECISIONS A26: the predecessor issuer's facts, filed before the successor took over
+        pred_cik = link["predecessor"]
+        pred_sub = _json(common.http_get(SUBMISSIONS_URL.format(cik=pred_cik), sec=True, min_interval=SEC_INTERVAL,
+                                         ttl=3600).text, "SEC submissions (predecessor)")
+        pred_facts = _json(common.http_get(FACTS_URL.format(cik=pred_cik), sec=True, min_interval=SEC_INTERVAL).text,
+                           "SEC companyfacts (predecessor)")
+        us_gaap, from_predecessor = merge_gaap(us_gaap, pred_facts.get("facts", {}).get("us-gaap") or {},
+                                               link["effective"])
+        accepted = {**acceptance_times(pred_sub), **accepted}
+    else:
+        forms = ((sub.get("filings") or {}).get("recent") or {}).get("form") or []
+        if any(str(f).upper() in SUCCESSION_FORMS for f in forms):
+            history_note = (f"history under predecessor issuer: {ticker}'s SEC record (CIK {cik}) starts with a "
+                            "successor registration, so earlier quarters are under an earlier CIK; add a sourced link "
+                            "to config/cik_predecessors.json (DECISIONS A26)")
     if not us_gaap:
         raise ToolError("no_data", f"{ticker} has no us-gaap XBRL facts (foreign filer or no XBRL)")
     retrieved_at = facts_result.fetched_at
     sub_url = SUBMISSIONS_URL.format(cik=cik)
-    accepted = acceptance_times(sub)
+
+    def url_for(accn: str) -> str:   # each fact cites the companyfacts document it came from
+        return FACTS_URL.format(cik=link["predecessor"]) if link and accn in from_predecessor else facts_url
 
     ids: list[str] = []
     unavailable: list[dict[str, str]] = []
+    if history_note:
+        unavailable.append({"metric": "history", "reason": history_note})
 
     def record(fact: str, value: Any, unit: str, period: str, source: str, url: str, locator: str,
                derived_from: list[str] | None = None, when: str | None = None, tier: str = "T1",
@@ -397,7 +460,7 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
             label, unit = labels[key]
             input_ids[cache_key] = record(
                 f"{label}, {ticker} {what} ended {fact.end}", fact.val, unit, f"{fact.start}/{fact.end}",
-                f"SEC EDGAR companyfacts, {fact.form}", facts_url, f"us-gaap:{fact.tag}, accn {fact.accn}",
+                f"SEC EDGAR companyfacts, {fact.form}", url_for(fact.accn), f"us-gaap:{fact.tag}, accn {fact.accn}",
                 accn=fact.accn)
         return input_ids[cache_key]
 
@@ -414,7 +477,7 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
             if period is None and key == "total_debt" and all(end in p for p in debt_parts.values()):
                 parts = [debt_parts[tag][end] for tag in DEBT_PARTS]
                 part_ids = [record(f"{tag}, {ticker} at {end}", part.val, unit, end,
-                                   f"SEC EDGAR companyfacts, {part.form}", facts_url, f"us-gaap:{tag}, accn {part.accn}",
+                                   f"SEC EDGAR companyfacts, {part.form}", url_for(part.accn), f"us-gaap:{tag}, accn {part.accn}",
                                    accn=part.accn)
                             for tag, part in zip(DEBT_PARTS, parts)]
                 total = sum(part.val for part in parts)
@@ -446,7 +509,7 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
                 evidence_id = record(
                     f"{label}, {ticker} {'at' if kind == 'instant' else 'quarter ended'} {end}",
                     period.val, unit, end if kind == "instant" else f"{period.start}/{end}",
-                    f"SEC EDGAR companyfacts, {period.form}", facts_url, f"us-gaap:{period.tag}, accn {period.accn}",
+                    f"SEC EDGAR companyfacts, {period.form}", url_for(period.accn), f"us-gaap:{period.tag}, accn {period.accn}",
                     accn=period.accn)
             raw_ids[(key, end)] = evidence_id
             raw_values[(key, end)] = period.val
