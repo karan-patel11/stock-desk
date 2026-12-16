@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `stockdesk move TICKER [--sessions 10]`: recent moves vs SPY, SEC 8-K labels per session, and the reversal gate
+  (`docs/DECISIONS.md`, News gate). Writes T1 evidence for each filing and T2 for each move.
+- `config/tags_8k.json`: approved tags for all 32 Form 8-K items.
+- desk-technical runs `move` and reports the gate; desk-chief never argues a reversal the gate blocks.
+
 ## 0.1.0 (2026-11-08)
 
 First packaged release. Install from git (not on PyPI):

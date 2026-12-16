@@ -1,0 +1,365 @@
+{
+ "_note": "Generated from the approved tags_8k.yaml (News Impact Layer research). Edit the YAML, regenerate, re-approve.",
+ "source_yaml_sha256": "5ae4a39002e2a5a41c59115af24613a08fd54dfd52fef73e359e1566fedb3319",
+ "approved_by": "Karan Patel, 2026-11-29",
+ "official_items": [
+  "1.01",
+  "1.02",
+  "1.03",
+  "1.04",
+  "1.05",
+  "2.01",
+  "2.02",
+  "2.03",
+  "2.04",
+  "2.05",
+  "2.06",
+  "3.01",
+  "3.02",
+  "3.03",
+  "4.01",
+  "4.02",
+  "5.01",
+  "5.02",
+  "5.03",
+  "5.04",
+  "5.05",
+  "5.06",
+  "5.07",
+  "5.08",
+  "6.01",
+  "6.02",
+  "6.03",
+  "6.04",
+  "6.05",
+  "7.01",
+  "8.01",
+  "9.01"
+ ],
+ "timing": {
+  "stamp_timezone": "UTC",
+  "market_timezone": "America/New_York",
+  "close": "16:00",
+  "non_trading_day": "next"
+ },
+ "resolution": [
+  "news_weight_desc",
+  "item_order_asc",
+  "accepted_asc",
+  "items_asc"
+ ],
+ "items": {
+  "1.01": {
+   "name": "Entry into a Material Definitive Agreement",
+   "group": "deal",
+   "news_weight": "medium",
+   "scheduled": "no",
+   "counts_as_news": true,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "1.02": {
+   "name": "Termination of a Material Definitive Agreement",
+   "group": "deal",
+   "news_weight": "medium",
+   "scheduled": "no",
+   "counts_as_news": true,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "1.03": {
+   "name": "Bankruptcy or Receivership",
+   "group": "distress",
+   "news_weight": "high",
+   "scheduled": "no",
+   "counts_as_news": true,
+   "old_codes": [
+    "3"
+   ],
+   "old_source": "perkinscoie.com summary of Release 33-8400"
+  },
+  "1.04": {
+   "name": "Mine Safety - Reporting of Shutdowns and Patterns of Violations",
+   "group": "regulatory",
+   "news_weight": "low",
+   "scheduled": "no",
+   "counts_as_news": false,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "1.05": {
+   "name": "Material Cybersecurity Incidents",
+   "group": "distress",
+   "news_weight": "high",
+   "scheduled": "no",
+   "counts_as_news": true,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "2.01": {
+   "name": "Completion of Acquisition or Disposition of Assets",
+   "group": "mna",
+   "news_weight": "medium",
+   "scheduled": "sometimes",
+   "counts_as_news": true,
+   "old_codes": [
+    "2"
+   ],
+   "old_source": "perkinscoie.com summary of Release 33-8400"
+  },
+  "2.02": {
+   "name": "Results of Operations and Financial Condition",
+   "group": "earnings",
+   "news_weight": "high",
+   "scheduled": "yes",
+   "counts_as_news": true,
+   "old_codes": [
+    "12"
+   ],
+   "old_source": "perkinscoie.com summary of Release 33-8400"
+  },
+  "2.03": {
+   "name": "Creation of a Direct Financial Obligation",
+   "group": "debt_financing",
+   "news_weight": "low",
+   "scheduled": "no",
+   "counts_as_news": false,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "2.04": {
+   "name": "Triggering Events That Accelerate or Increase a Direct Financial Obligation",
+   "group": "distress",
+   "news_weight": "high",
+   "scheduled": "no",
+   "counts_as_news": true,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "2.05": {
+   "name": "Costs Associated with Exit or Disposal Activities",
+   "group": "restructuring",
+   "news_weight": "high",
+   "scheduled": "no",
+   "counts_as_news": true,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "2.06": {
+   "name": "Material Impairments",
+   "group": "impairment",
+   "news_weight": "high",
+   "scheduled": "no",
+   "counts_as_news": true,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "3.01": {
+   "name": "Notice of Delisting or Failure to Satisfy a Continued Listing Rule; Transfer of Listing",
+   "group": "distress",
+   "news_weight": "high",
+   "scheduled": "no",
+   "counts_as_news": true,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "3.02": {
+   "name": "Unregistered Sales of Equity Securities",
+   "group": "equity_issuance",
+   "news_weight": "medium",
+   "scheduled": "no",
+   "counts_as_news": true,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "3.03": {
+   "name": "Material Modification to Rights of Security Holders",
+   "group": "governance",
+   "news_weight": "low",
+   "scheduled": "no",
+   "counts_as_news": false,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "4.01": {
+   "name": "Changes in Registrant's Certifying Accountant",
+   "group": "governance",
+   "news_weight": "low",
+   "scheduled": "no",
+   "counts_as_news": false,
+   "old_codes": [
+    "4"
+   ],
+   "old_source": "perkinscoie.com summary of Release 33-8400"
+  },
+  "4.02": {
+   "name": "Non-Reliance on Previously Issued Financial Statements",
+   "group": "restatement",
+   "news_weight": "high",
+   "scheduled": "no",
+   "counts_as_news": true,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "5.01": {
+   "name": "Changes in Control of Registrant",
+   "group": "mna",
+   "news_weight": "high",
+   "scheduled": "no",
+   "counts_as_news": true,
+   "old_codes": [
+    "1"
+   ],
+   "old_source": "perkinscoie.com summary of Release 33-8400"
+  },
+  "5.02": {
+   "name": "Departure or Election of Directors or Officers; Compensatory Arrangements",
+   "group": "management",
+   "news_weight": "medium",
+   "scheduled": "sometimes",
+   "counts_as_news": true,
+   "old_codes": [
+    "6"
+   ],
+   "old_source": "perkinscoie.com summary of Release 33-8400"
+  },
+  "5.03": {
+   "name": "Amendments to Articles of Incorporation or Bylaws; Change in Fiscal Year",
+   "group": "governance",
+   "news_weight": "low",
+   "scheduled": "no",
+   "counts_as_news": false,
+   "old_codes": [
+    "8"
+   ],
+   "old_source": "perkinscoie.com summary of Release 33-8400"
+  },
+  "5.04": {
+   "name": "Temporary Suspension of Trading Under Employee Benefit Plans",
+   "group": "admin",
+   "news_weight": "none",
+   "scheduled": "no",
+   "counts_as_news": false,
+   "old_codes": [
+    "11"
+   ],
+   "old_source": "perkinscoie.com summary of Release 33-8400"
+  },
+  "5.05": {
+   "name": "Amendments to or Waiver of the Code of Ethics",
+   "group": "governance",
+   "news_weight": "low",
+   "scheduled": "no",
+   "counts_as_news": false,
+   "old_codes": [
+    "10"
+   ],
+   "old_source": "unverified"
+  },
+  "5.06": {
+   "name": "Change in Shell Company Status",
+   "group": "governance",
+   "news_weight": "low",
+   "scheduled": "no",
+   "counts_as_news": false,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "5.07": {
+   "name": "Submission of Matters to a Vote of Security Holders",
+   "group": "governance",
+   "news_weight": "low",
+   "scheduled": "yes",
+   "counts_as_news": false,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "5.08": {
+   "name": "Shareholder Director Nominations",
+   "group": "governance",
+   "news_weight": "low",
+   "scheduled": "yes",
+   "counts_as_news": false,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "6.01": {
+   "name": "ABS Informational and Computational Material",
+   "group": "admin",
+   "news_weight": "none",
+   "scheduled": "no",
+   "counts_as_news": false,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "6.02": {
+   "name": "Change of Servicer or Trustee",
+   "group": "admin",
+   "news_weight": "none",
+   "scheduled": "no",
+   "counts_as_news": false,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "6.03": {
+   "name": "Change in Credit Enhancement or Other External Support",
+   "group": "admin",
+   "news_weight": "none",
+   "scheduled": "no",
+   "counts_as_news": false,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "6.04": {
+   "name": "Failure to Make a Required Distribution",
+   "group": "admin",
+   "news_weight": "none",
+   "scheduled": "no",
+   "counts_as_news": false,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "6.05": {
+   "name": "Securities Act Updating Disclosure",
+   "group": "admin",
+   "news_weight": "none",
+   "scheduled": "no",
+   "counts_as_news": false,
+   "old_codes": [],
+   "old_source": "n/a"
+  },
+  "7.01": {
+   "name": "Regulation FD Disclosure",
+   "group": "disclosure",
+   "news_weight": "low",
+   "scheduled": "sometimes",
+   "counts_as_news": true,
+   "old_codes": [
+    "9"
+   ],
+   "old_source": "unverified"
+  },
+  "8.01": {
+   "name": "Other Events",
+   "group": "other_news",
+   "news_weight": "medium",
+   "scheduled": "no",
+   "counts_as_news": true,
+   "old_codes": [
+    "5"
+   ],
+   "old_source": "Federal Register 69 FR 15593 (Release 33-8400)"
+  },
+  "9.01": {
+   "name": "Financial Statements and Exhibits",
+   "group": "admin",
+   "news_weight": "none",
+   "scheduled": "no",
+   "counts_as_news": false,
+   "old_codes": [
+    "7"
+   ],
+   "old_source": "unverified"
+  }
+ }
+}

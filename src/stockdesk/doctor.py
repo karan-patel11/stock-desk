@@ -24,7 +24,7 @@ CLAUDE_CODE_DOCS = "https://docs.anthropic.com/en/docs/claude-code/setup"
 MIN_PYTHON = (3, 11)
 CLAUDE_TIMEOUT = 10.0
 AGENTS = ("chief.md", "fundamental.md", "technical.md", "sentiment.md")
-CONFIGS = ("peers.json", "sector_etf.json", "news_names.json")
+CONFIGS = ("peers.json", "sector_etf.json", "news_names.json", "tags_8k.json")
 TEMPLATES = ("desk-team.skeleton", "mention-test.template.yaml")
 GDELT_PROBE = {"query": "Apple sourcelang:english", "mode": "artlist", "maxrecords": 1, "format": "json",
                "timespan": "1d"}  # its own query, so it never touches the sentiment agent's cached one
