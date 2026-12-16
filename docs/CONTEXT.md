@@ -59,7 +59,7 @@ Both screens render **only** from the backend: run events (Roundtable) and Desk 
 | **Remy** | `news` | News and events (replaces "sentiment"; D1) | Seated |
 | **Jev** | `controller` (verification events) | **Code only.** Verifier: checks every number, scans for advice wording, stamps PASS/FAIL | Machine auditor: visor tick/cross, clipboard, stamp |
 
-Crew art is Karan's own (made with Gemini), stored at `~/Downloads/assets/crew` on his Mac.
+Crew art is Karan's own (made with Gemini), stored in a local folder on the owner's Mac (outside the repo).
 
 **Lane rules (DECIDED 14 Dec):**
 - Each analyst sees only its own evidence in round 1.
@@ -235,8 +235,8 @@ See `docs/SCENARIOS_AND_THEORIES.md`. In short:
 | News gate (`move.py`, `tags_8k.json`) | Karan's Mac, branch `feat/news-gate` | 384 tests; **not pushed** |
 | Roundtable frontend v0 (`web/spaces*`, 14-type contract) | Karan's Mac | Not on GitHub |
 | Engine drafts (events, adapters, trust) | `doji-engine-draft.patch` | Compiles; **untested**. `trust.py` text-matching fact binding is superseded by typed claims (C1); keep the event log and adapters |
-| Research scripts and 8-K data | `~/Downloads/stockdesk-test` | `run_recheck.sh` reproduces the results |
-| Crew art | `~/Downloads/assets/crew` | Ready |
+| Research scripts and 8-K data | Local research folder on the owner's Mac (outside the repo) | `run_recheck.sh` reproduces the results |
+| Crew art | Local folder on the owner's Mac (outside the repo) | Ready |
 | Logo kit | `doji-brand-kit-fixed.zip` | Wing seam fixed; open: name clearance, lettering font, native Figma file, favicon gap, 3 brand-rule choices |
 | Design docs | claude.ai project "Stock Desk" | See the source index below |
 

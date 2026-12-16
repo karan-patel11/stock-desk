@@ -72,8 +72,8 @@
 5. Earnings-surprise test (EPS history is already in fund.py).
 6. Text labels for 8-K items 8.01 and 5.02 (90% on 200 labelled).
 7. ~~Settle the 383 vs 384 test count~~: 384 on `feat/news-gate` (committed and merged into `doji/main` in B0; the
-   README there still says 383). Still open: push `feat/news-gate`; delete `tags_8k_v2_pre_approval.yaml` (in
-   `~/Downloads/stockdesk-test`, outside the repo).
+   README there still says 383). Still open: push `feat/news-gate`; delete `tags_8k_v2_pre_approval.yaml` (in the local
+   research folder on the owner's Mac, outside the repo).
 
 ---
 
