@@ -197,6 +197,20 @@ def max_age_days() -> int:
     return days
 
 
+def acceptance_times(sub: dict[str, Any]) -> dict[str, str]:
+    """accession number -> SEC acceptance time (UTC) from a submissions document's "recent" block."""
+    recent = (sub.get("filings") or {}).get("recent") or {}
+    numbers, stamps = recent.get("accessionNumber") or [], recent.get("acceptanceDateTime") or []
+    if len(numbers) != len(stamps):
+        return {}
+    out = {}
+    for number, stamp in zip(numbers, stamps):
+        at = common.sec_accepted_utc(stamp)
+        if at:
+            out[str(number)] = at
+    return out
+
+
 def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, list[str], dict[str, Any]]:
     parser = common.ContractParser(prog="fund.py", description="Fundamentals from SEC EDGAR XBRL.")
     parser.add_argument("ticker")
@@ -222,16 +236,21 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
         raise ToolError("no_data", f"{ticker} has no us-gaap XBRL facts (foreign filer or no XBRL)")
     retrieved_at = facts_result.fetched_at
     sub_url = SUBMISSIONS_URL.format(cik=cik)
+    accepted = acceptance_times(sub)
 
     ids: list[str] = []
     unavailable: list[dict[str, str]] = []
 
     def record(fact: str, value: Any, unit: str, period: str, source: str, url: str, locator: str,
-               derived_from: list[str] | None = None, when: str | None = None, tier: str = "T1") -> str:
+               derived_from: list[str] | None = None, when: str | None = None, tier: str = "T1",
+               accn: str | None = None) -> str:
+        # available_at: the SEC acceptance time of the filing that carried the fact. A filing older than the
+        # submissions "recent" block has no time here, and the entry falls back to retrieved_at (never too early).
         entry = common.write_evidence(run, tool="fund.py", fact=fact, value=value, unit=unit, period=period,
                                       source=source, url=url, locator=locator, derived_from=derived_from,
                                       source_tier=tier,
-                                      retrieved_at=when or retrieved_at)
+                                      retrieved_at=when or retrieved_at,
+                                      available_at=accepted.get(accn or ""))
         ids.append(entry["id"])
         return entry["id"]
 
@@ -330,7 +349,8 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
             label, unit = labels[key]
             input_ids[cache_key] = record(
                 f"{label}, {ticker} {what} ended {fact.end}", fact.val, unit, f"{fact.start}/{fact.end}",
-                f"SEC EDGAR companyfacts, {fact.form}", facts_url, f"us-gaap:{fact.tag}, accn {fact.accn}")
+                f"SEC EDGAR companyfacts, {fact.form}", facts_url, f"us-gaap:{fact.tag}, accn {fact.accn}",
+                accn=fact.accn)
         return input_ids[cache_key]
 
     raw_ids: dict[tuple[str, str], str] = {}
@@ -346,7 +366,8 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
             if period is None and key == "total_debt" and all(end in p for p in debt_parts.values()):
                 parts = [debt_parts[tag][end] for tag in DEBT_PARTS]
                 part_ids = [record(f"{tag}, {ticker} at {end}", part.val, unit, end,
-                                   f"SEC EDGAR companyfacts, {part.form}", facts_url, f"us-gaap:{tag}, accn {part.accn}")
+                                   f"SEC EDGAR companyfacts, {part.form}", facts_url, f"us-gaap:{tag}, accn {part.accn}",
+                                   accn=part.accn)
                             for tag, part in zip(DEBT_PARTS, parts)]
                 total = sum(part.val for part in parts)
                 tags_used.setdefault(key, [])
@@ -377,7 +398,8 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
                 evidence_id = record(
                     f"{label}, {ticker} {'at' if kind == 'instant' else 'quarter ended'} {end}",
                     period.val, unit, end if kind == "instant" else f"{period.start}/{end}",
-                    f"SEC EDGAR companyfacts, {period.form}", facts_url, f"us-gaap:{period.tag}, accn {period.accn}")
+                    f"SEC EDGAR companyfacts, {period.form}", facts_url, f"us-gaap:{period.tag}, accn {period.accn}",
+                    accn=period.accn)
             raw_ids[(key, end)] = evidence_id
             raw_values[(key, end)] = period.val
             quarter_rows[end]["metrics"][key] = {"id": evidence_id, "value": period.val, "derived_q4": period.derived}

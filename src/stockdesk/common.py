@@ -14,6 +14,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from dataclasses import dataclass
@@ -83,6 +84,29 @@ def utc_now() -> datetime:
 def utc_iso(moment: datetime | None = None) -> str:
     moment = moment or utc_now()
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+MARKET_TIMEZONE, MARKET_CLOSE = "America/New_York", (16, 0)   # US equities; matches config/tags_8k.json timing
+
+
+def session_close_utc(day: str) -> str:
+    """The 16:00 New York close of a session date, in UTC (daylight saving handled by zoneinfo)."""
+    from zoneinfo import ZoneInfo
+    local = datetime.strptime(day[:10], "%Y-%m-%d").replace(hour=MARKET_CLOSE[0], minute=MARKET_CLOSE[1],
+                                                           tzinfo=ZoneInfo(MARKET_TIMEZONE))
+    return utc_iso(local)
+
+
+def bar_available_at(day: str, retrieved_at: str) -> str:
+    """When a daily bar's close was known: the session close, or the fetch time if the bar was still forming
+    (a value seen before the close is the partial bar as fetched, never the close)."""
+    return min(session_close_utc(day), retrieved_at)
+
+
+def sec_accepted_utc(stamp: str) -> str | None:
+    """An SEC acceptanceDateTime ("2026-02-03T21:05:12.000Z") as YYYY-MM-DDTHH:MM:SSZ; None if unparseable."""
+    match = re.match(r"^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})", str(stamp or ""))
+    return f"{match.group(1)}T{match.group(2)}Z" if match else None
 
 
 def normalize_ticker(raw: str) -> str:
@@ -340,9 +364,9 @@ def write_evidence(
     """Write one entry with the next free sequential ID.
 
     available_at (UTC, YYYY-MM-DDTHH:MM:SSZ) is when the fact first reached the market: an SEC acceptance time, a
-    bar's close. Without one it is retrieved_at, the moment this code knew it, which is never too early. A derived
-    entry is available no earlier than its latest input. The look-ahead guard (engine/trust.py) rejects entries
-    available after a run's as-of time.
+    bar's close. A primary entry without one gets retrieved_at, the moment this code knew it, which is never too
+    early. A derived entry is available once its latest input is (or at the given time, if later). The look-ahead
+    guard (engine/trust.py) rejects entries available after a run's as-of time.
 
     source_tier is required for a primary entry. A derived entry (derived_from given) always takes the
     WEAKEST tier among its inputs, whatever the caller passes, so a derived figure never looks stronger
@@ -356,22 +380,24 @@ def write_evidence(
         raise ToolError("bad_input", f"run {run} not found under evidence/")
     value = plain(value)
     retrieved_at = retrieved_at or utc_iso()
-    available_at = available_at or retrieved_at
-    if not UTC_TS_RE.match(available_at):
+    if available_at is not None and not UTC_TS_RE.match(available_at):
         raise ToolError("bad_input", f"available_at must look like 2026-12-15T21:05:00Z, got {available_at!r}")
     parents = list(derived_from or [])
     if parents:
-        tiers = []
+        tiers: list[str] = []
+        times = [available_at] if available_at else []
         for parent in parents:
             parent_entry = read_evidence(run, parent)
             if parent_entry is None:
                 raise ToolError("bad_input", f"derived_from {parent} not found in run {run}")
             tiers.append(parent_entry.get("source_tier") or "unrated")
-            parent_at = parent_entry.get("available_at") or parent_entry.get("retrieved_at") or available_at
-            available_at = max(available_at, parent_at)
+            times.append(parent_entry.get("available_at") or parent_entry.get("retrieved_at") or retrieved_at)
         source_tier = weakest_tier(tiers)
-    elif source_tier not in _TIER_RANK:
-        raise ToolError("bad_input", f"source_tier must be one of {', '.join(SOURCE_TIERS)}, got {source_tier!r}")
+        available_at = max(times)
+    else:
+        if source_tier not in _TIER_RANK:
+            raise ToolError("bad_input", f"source_tier must be one of {', '.join(SOURCE_TIERS)}, got {source_tier!r}")
+        available_at = available_at or retrieved_at
     number = _next_candidate(run_dir)
     while True:
         evidence_id = f"E{number}"
@@ -735,6 +761,9 @@ def http_get(
 PRICE_COLUMNS = ("Open", "High", "Low", "Close", "Volume")
 
 
+_YAHOO_LOCK = threading.Lock()
+
+
 def fetch_prices(
     ticker: str,
     *,
@@ -770,7 +799,8 @@ def fetch_prices(
         if end:
             kwargs["end"] = end
     try:
-        raw = yf.Ticker(ticker).history(**kwargs)
+        with _YAHOO_LOCK:   # connectors run in threads; yfinance's shared session is not known to be thread-safe
+            raw = yf.Ticker(ticker).history(**kwargs)
     except Exception as exc:  # yfinance raises assorted exception types
         name = type(exc).__name__
         if "RateLimit" in name or "Too Many Requests" in str(exc):

@@ -24,6 +24,8 @@ DATA_TOOLS = {
     "move": "move",
     "news": "news",
     "precedent": "precedent",
+    "deals": "deals",
+    "filings": "filings",
     "verify": "verify",
     "round": "round",
     "confidence": "confidence",

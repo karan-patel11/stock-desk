@@ -1,0 +1,23 @@
+{
+  "approved_by": "",
+  "status": "PROPOSED, not applied: news stays unrated until the owner fills approved_by (DECISIONS A16, A18)",
+  "rules": "A headline's domain, or the domain it is a subdomain of, picks the tier. Unlisted domains stay unrated. T3 = original reporting, T4 = syndicated or aggregated, company_statement = press-release wires.",
+  "domains": {
+    "reuters.com": "T3",
+    "apnews.com": "T3",
+    "bloomberg.com": "T3",
+    "wsj.com": "T3",
+    "ft.com": "T3",
+    "nytimes.com": "T3",
+    "cnbc.com": "T3",
+    "marketwatch.com": "T3",
+    "barrons.com": "T3",
+    "finance.yahoo.com": "T4",
+    "msn.com": "T4",
+    "investing.com": "T4",
+    "marketscreener.com": "T4",
+    "businesswire.com": "company_statement",
+    "prnewswire.com": "company_statement",
+    "globenewswire.com": "company_statement"
+  }
+}

@@ -141,7 +141,7 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
             run, tool="tech.py", fact=f"{fact} ({ticker})", value=round(common.plain(value), 6) if isinstance(value, (int, float, np.floating, np.integer)) else value,
             unit=unit, period=period, source=SOURCE, url=url,
             locator=f"{base_locator}; {definition}", derived_from=derived_from, retrieved_at=retrieved_at,
-            source_tier="T2",
+            source_tier="T2", available_at=common.bar_available_at(period.split("/")[-1], retrieved_at),
         )
         ids.append(entry["id"])
         metrics[key] = {"id": entry["id"], "value": entry["value"], "unit": unit}

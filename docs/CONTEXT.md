@@ -121,11 +121,11 @@ side states: paused_user · paused_rate_limited · failed · aborted
 |---|---|---|---|
 | fund | SEC companyfacts + submissions | T1 | 12 quarters; Q4 derived as FY minus 9M (EPS never derived) |
 | tech | Yahoo via yfinance | T2 | Unofficial, personal-use terms (D8). 2 years of daily bars |
-| news | GDELT DOC 2.0 (metadata) | T3/T4 by domain | 1 request per 5.5 s; about 3-month window; **tone is not a signal** (D2) |
-| move (news gate) | SEC 8-K + prices | T1/T2 | Built on `feat/news-gate` (unpushed). See section 9 |
+| news | GDELT DOC 2.0 (metadata) | T3/T4 by domain (`config/publisher_tiers.json`, applied once approved; unrated until then) | 1 request per 5.5 s; about 3-month window; **tone is not a signal** (D2) |
+| move (news gate) | SEC 8-K + prices | T1/T2 | Built (`feat/news-gate`, merged). See section 9 |
 | precedent | 8-K item 2.02 dates + prices | T1/T2 | Earnings dates from SEC, not the model. UTC → New York with a 16:00 cutoff |
-| deals and stakes | Schedule 13D/13G; 8-K items 1.01, 2.01 | T1 | NOT BUILT; feeds alerts and the graph |
-| filing text | 10-K Item 1A (risk factors), segments | T1 | NOT BUILT; feeds exposure tags (SCENARIOS doc) |
+| deals and stakes | Schedule 13D/13G; 8-K items 1.01, 2.01 | T1 | Built in B3 (`deals`); the 13D/13G filer is not named yet; feeds alerts and the graph |
+| filing text | 10-K Item 1A (risk factors), segments | T1 | Built in B3 (`filings`): stored under `<home>/filings/`, sha256 in the entry; feeds exposure tags (SCENARIOS doc) |
 | factor feeds (optional) | Weather alerts (NOAA, IMD), USDA crop progress, commodity prices | T1/T2 | NOT BUILT; terms and limits UNVERIFIED |
 
 Rules: SEC requests send `SEC_USER_AGENT` (from env or config; never hard-coded), well under 10 requests per second. Cache per connector TTL. Typed errors: no_data, source_unavailable, bad_input, rate_limited. Connectors run in parallel within their rate limits.

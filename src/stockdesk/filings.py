@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""filings.py TICKER [--run RUN]
+
+The latest 10-K's own words, stored for exposure tagging (SCENARIOS doc; DECISIONS T5: exposure tags come from the
+company's filings with exact quotes):
+  item_1a   Item 1A, Risk Factors
+  segments  the segment note (segment information / segment reporting), when one can be found
+
+Each part is stored as plain text under <home>/filings/<CIK>/<accession>/<part>.txt and gets one T1 entry
+(available_at = the 10-K's SEC acceptance time) whose locator carries the text's sha256, so a quote can later be
+checked against exactly what was read (quote_in). Item 1A not found is no_data; segments not found is listed in
+data.unavailable.
+
+How a section is found (UNVERIFIED across filers: tested on synthetic 10-K HTML only): the document's text is
+taken with html.parser; every "Item 1A ... Risk Factors" heading is a candidate start, the next "Item 1B" or
+"Item 2" heading after it the end, and the longest candidate wins (the table of contents gives short ones).
+"""
+from __future__ import annotations
+
+import re
+import sys
+from hashlib import sha256
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any, Sequence
+
+from . import common, fund, move
+from .common import ToolError
+
+TOOL = "filings.py"
+DOC_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{acc}/{doc}"
+FILING_TTL = 30 * 86400.0   # a filed document never changes
+MIN_SECTION = 2000          # characters; anything shorter is a table-of-contents line, not the section
+MAX_SECTION = 400_000
+_DASH = r"[\s.\-–—:]*"
+ITEM_1A = re.compile(r"\bitem\s*1a" + _DASH + r"risk\s+factors", re.IGNORECASE)
+ITEM_1A_END = re.compile(r"\bitem\s*(?:1b|1c|2)\b" + _DASH, re.IGNORECASE)
+SEGMENTS = re.compile(r"\b(?:segment\s+information|segment\s+reporting|reportable\s+segments)\b", re.IGNORECASE)
+ITEM_ANY = re.compile(r"\n\s*item\s*\d{1,2}[a-c]?\b" + _DASH, re.IGNORECASE)
+NOTE_HEADING = re.compile(r"\n\s*(?:note\s+\d+|\d{1,2}\.\s+[A-Z][A-Za-z ,&]{3,60}\n)", re.IGNORECASE)
+_BLOCK = {"p", "div", "br", "tr", "li", "table", "h1", "h2", "h3", "h4", "h5", "h6", "section", "td"}
+
+
+class _Text(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self._skip = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in ("script", "style", "head"):
+            self._skip += 1
+        elif tag in _BLOCK:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("script", "style", "head"):
+            self._skip = max(0, self._skip - 1)
+        elif tag in _BLOCK:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self._skip:
+            self.parts.append(data)
+
+
+def html_text(html: str) -> str:
+    parser = _Text()
+    parser.feed(html)
+    parser.close()
+    text = "".join(parser.parts).replace("\xa0", " ")
+    text = re.sub(r"[ \t\r\f\v]+", " ", text)
+    return re.sub(r"\n\s*\n+", "\n\n", text).strip()
+
+
+def _longest(text: str, starts: list[re.Match], end_at) -> tuple[int, int] | None:
+    best = None
+    for start in starts:
+        end = end_at(start.end())
+        if end is None:
+            continue
+        if best is None or end - start.start() > best[1] - best[0]:
+            best = (start.start(), end)
+    if best is None or best[1] - best[0] < MIN_SECTION:
+        return None
+    return best[0], min(best[1], best[0] + MAX_SECTION)
+
+
+def item_1a(text: str) -> tuple[int, int] | None:
+    def end_at(pos: int) -> int | None:
+        match = ITEM_1A_END.search(text, pos)
+        return match.start() if match else None
+    return _longest(text, list(ITEM_1A.finditer(text)), end_at)
+
+
+def _heading_line(text: str, match: re.Match) -> bool:
+    """A heading is a short line of its own; a mention inside a paragraph is not a section start."""
+    start = text.rfind("\n", 0, match.start()) + 1
+    end = text.find("\n", match.end())
+    return len(text[start:end if end != -1 else len(text)].strip()) <= 100
+
+
+def segments(text: str) -> tuple[int, int] | None:
+    def end_at(pos: int) -> int | None:
+        stops = [m.start() for m in (NOTE_HEADING.search(text, pos), ITEM_ANY.search(text, pos)) if m]
+        return min(stops) if stops else min(len(text), pos + 60_000)
+    return _longest(text, [m for m in SEGMENTS.finditer(text) if _heading_line(text, m)], end_at)
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", text.replace("’", "'").replace("“", '"').replace("”", '"')).strip().lower()
+
+
+def quote_in(stored: str, quote: str) -> bool:
+    """True when the quote appears in the stored text (whitespace, case and curly quotes ignored)."""
+    quote = _norm(quote)
+    return len(quote) >= 12 and quote in _norm(stored)
+
+
+def store_root() -> Path:
+    return common.home() / "filings"
+
+
+def read_part(cik: str, accession: str, part: str) -> str:
+    path = store_root() / cik / accession / f"{part}.txt"
+    if not path.is_file():
+        raise ToolError("no_data", f"no stored {part} for accession {accession}")
+    return path.read_text(encoding="utf-8")
+
+
+def main(argv: Sequence[str]) -> tuple[str | None, list[str], dict[str, Any]]:
+    parser = common.ContractParser(prog="filings.py", description="10-K Item 1A and segment text, stored.")
+    parser.add_argument("ticker")
+    common.add_run_argument(parser)
+    args = parser.parse_args(list(argv))
+    ticker = common.normalize_ticker(args.ticker)
+    run = common.resolve_run(args.run)
+    common.user_agent(required=True)
+
+    cik, rows, _sub_url, _sec_at = move._filings(ticker)
+    tenk = sorted((r for r in rows if r["form"] == "10-K" and r["accepted"] and r.get("primary_doc")),
+                  key=lambda r: (str(r["accepted"]), r["accession"]))
+    if not tenk:
+        raise ToolError("no_data", f"no 10-K with a primary document in {ticker}'s SEC recent filings")
+    row = tenk[-1]
+    accepted = common.sec_accepted_utc(row["accepted"])
+    acc = row["accession"].replace("-", "")
+    url = DOC_URL.format(cik=int(cik), acc=acc, doc=row["primary_doc"])
+    result = common.http_get(url, sec=True, min_interval=fund.SEC_INTERVAL, ttl=FILING_TTL)
+    text = html_text(result.text)
+
+    ids: list[str] = []
+    parts: dict[str, Any] = {}
+    unavailable: list[dict[str, str]] = []
+    folder = store_root() / cik / row["accession"]
+    for part, finder, label in (("item_1a", item_1a, "Item 1A (Risk Factors)"),
+                                ("segments", segments, "segment note")):
+        span = finder(text)
+        if span is None:
+            if part == "item_1a":
+                raise ToolError("no_data", f"could not find Item 1A (Risk Factors) in {ticker}'s 10-K {row['accession']}")
+            unavailable.append({"part": part, "reason": "no segment note heading found"})
+            continue
+        body = text[span[0]:span[1]].strip()
+        digest = sha256(body.encode("utf-8")).hexdigest()
+        folder.mkdir(parents=True, exist_ok=True)
+        common.write_atomic(folder / f"{part}.txt", body)
+        stored = f"filings/{cik}/{row['accession']}/{part}.txt"
+        entry = common.write_evidence(
+            run, tool=TOOL, fact=f"10-K {label} text, {ticker} (report date {row.get('report_date') or 'unknown'})",
+            value=stored, unit="document", period=row.get("report_date") or accepted[:10],
+            source="SEC EDGAR 10-K primary document", url=url,
+            locator=f"accession {row['accession']}; characters {span[0]}..{span[1]} of the document text; "
+                    f"{len(body)} characters; sha256 {digest}",
+            source_tier="T1", retrieved_at=result.fetched_at, available_at=accepted)
+        ids.append(entry["id"])
+        parts[part] = {"id": entry["id"], "path": stored, "characters": len(body), "sha256": digest}
+
+    data = {"ticker": ticker, "cik": cik, "accession": row["accession"], "accepted": accepted, "url": url,
+            "parts": parts, "unavailable": unavailable, "from_cache": result.from_cache,
+            "note": "Stored text is the 10-K as filed; quote it exactly (filings.quote_in checks a quote)."}
+    return run, ids, data
+
+
+if __name__ == "__main__":
+    sys.exit(common.run_cli(main))

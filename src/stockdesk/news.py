@@ -48,6 +48,7 @@ MAX_ARTICLES = 20
 SOURCE = "GDELT DOC 2.0"
 QUERY_TEMPLATE = "{name} (earnings OR shares OR guidance) sourcelang:english"
 NAMES_CONFIG = "news_names.json"
+TIERS_CONFIG = "publisher_tiers.json"
 STOPWORDS = frozenset("""
 about after again against also amid been before being between both could does doing down during each
 from further have having here into just like more most much only other over said says same shares share
@@ -156,6 +157,38 @@ def company_name(ticker: str) -> str:
     return name
 
 
+def publisher_tiers() -> dict[str, str]:
+    """domain -> tier from config/publisher_tiers.json, only once the owner has approved it (approved_by set).
+    Until then every headline is unrated (DECISIONS A16). A bad table is bad_input: tiers are never guessed."""
+    cfg = common.load_config(TIERS_CONFIG)
+    if not cfg.get("approved_by"):
+        return {}
+    domains = cfg.get("domains")
+    allowed = ("T3", "T4", "company_statement", "unrated", "excluded")
+    if not isinstance(domains, dict) or any(t not in allowed for t in domains.values()):
+        raise ToolError("bad_input", f"config/{TIERS_CONFIG}: domains must map to one of {', '.join(allowed)}")
+    return {str(d).lower().lstrip("."): t for d, t in domains.items()}
+
+
+def tier_for(domain: str, tiers: dict[str, str]) -> str:
+    """The tier of a domain or of the nearest listed parent domain; unlisted is unrated."""
+    parts = (domain or "").lower().strip(".").split(".")
+    for i in range(len(parts) - 1):
+        tier = tiers.get(".".join(parts[i:]))
+        if tier:
+            return tier
+    return "unrated"
+
+
+def seen_at(seendate: str, retrieved_at: str) -> str:
+    """GDELT's seendate (20261214T153000Z) as available_at; the fetch time if it is missing or odd."""
+    match = re.match(r"^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$", seendate or "")
+    if not match:
+        return retrieved_at
+    y, mo, d, h, mi, se = match.groups()
+    return min(f"{y}-{mo}-{d}T{h}:{mi}:{se}Z", retrieved_at)
+
+
 def main(argv: Sequence[str]) -> tuple[str | None, list[str], dict[str, Any]]:
     parser = common.ContractParser(prog="news.py", description="Recent headlines and tone from GDELT.")
     parser.add_argument("query", nargs="?", default=None)
@@ -191,16 +224,18 @@ def main(argv: Sequence[str]) -> tuple[str | None, list[str], dict[str, Any]]:
     ids: list[str] = []
     unavailable: list[dict[str, str]] = []
     article_rows: list[dict[str, str]] = []
+    tiers = publisher_tiers()
     for article in articles:
         entry = common.write_evidence(
             run, tool="news.py", fact=f"News article: {article['title']}", value=article["title"], unit="text",
             period=article["date"], source=f"{SOURCE} (headline from {article['domain'] or 'unknown domain'})",
             url=article["url"],
             locator=f"artlist seendate {article['seendate']}; country {article['country']}; language {article['language']}",
-            retrieved_at=retrieved_at, source_tier="unrated")  # tiers not applied yet (Phase 2)
+            retrieved_at=retrieved_at, source_tier=tier_for(article["domain"], tiers),
+            available_at=seen_at(article["seendate"], retrieved_at))
         ids.append(entry["id"])
         article_rows.append({"id": entry["id"], "title": article["title"], "date": article["date"],
-                             "domain": article["domain"], "url": article["url"]})
+                             "domain": article["domain"], "url": article["url"], "tier": entry["source_tier"]})
 
     tone_row = None
     from_cache = [articles_result.from_cache]
@@ -244,6 +279,7 @@ def main(argv: Sequence[str]) -> tuple[str | None, list[str], dict[str, Any]]:
 
     data = {
         "query": query, "company_name": name, "days": args.days, "retrieved_at": retrieved_at, "articles": article_rows,
+        "publisher_tiers": "applied" if tiers else "not approved: every headline is unrated",
         "average_tone": tone_row, "keywords": keywords_row, "unavailable": unavailable,
         "from_cache": all(from_cache),  # true only if every GDELT response used came from the local cache
         "cached": any(from_cache),      # true if ANY response used came from the cache: disclose it

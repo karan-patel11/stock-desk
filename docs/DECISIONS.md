@@ -37,6 +37,9 @@
 | A15 | Derived evidence takes the weakest tier of its inputs (already enforced in `common.write_evidence`). Precedent figures are moved to T2 in B3 | DECIDED (15 Dec) |
 | A16 | `unrated` evidence (news until B3 assigns publisher tiers) may back event claims only: never a fact claim, a proof or confidence. Such failures read `wrong_fact: unrated source ...` | DECIDED (15 Dec) |
 | A17 | EVENTS.md is strict: a payload may carry only its listed keys (required plus optional); `engine/events.py` rejects any other key | DECIDED (15 Dec) |
+| A18 | Only T1–T4 back a fact claim or a proof (CONTEXT §6). `company_statement` (press-release wires) is treated like `unrated`: event claims only. News publisher tiers live in `config/publisher_tiers.json`, applied only once `approved_by` is filled; until then every headline stays unrated | ASSUMED (B3) |
+| A19 | `available_at` per source: SEC facts and filings = acceptance time; daily bars = the 16:00 New York close, or the fetch time if the bar was still forming; GDELT headlines = seendate; curated config and SEC metadata = fetch time; a derived entry = its latest input. A live run's as-of time is when its fetch phase ends (set by the controller, B5); a replay's is the chosen past time | ASSUMED (B3) |
+| A20 | Precedent from SEC: `precedent --from-8k` uses every 8-K with item 2.02 (via `tags_8k`), the newest 40 (about ten years), windows 5, 30, 90, 250; caller-supplied dates stay possible and stay unrated | ASSUMED (B3) |
 
 ## Research and signals (D1–D8, record file 11)
 | # | Decision | Status |

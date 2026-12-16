@@ -103,6 +103,8 @@ def reaction_session(accepted_utc: str, sessions: list[str], tags: dict[str, Any
 # ---------------- tool ----------------
 
 def _filings(ticker: str) -> tuple[str, list[dict[str, Any]], str, str]:
+    """(CIK, filing rows from the submissions "recent" block, its URL, fetched_at). Shared by move, precedent, deals
+    and filings so the SEC submissions document is read in one place."""
     cik, _title = fund.resolve_cik(ticker)
     url = fund.SUBMISSIONS_URL.format(cik=cik)
     result = common.http_get(url, sec=True, min_interval=fund.SEC_INTERVAL, ttl=3600)
@@ -114,8 +116,12 @@ def _filings(ticker: str) -> tuple[str, list[dict[str, Any]], str, str]:
     cols = {k: recent.get(k, []) for k in ("acceptanceDateTime", "items", "accessionNumber")}
     if any(len(v) != len(forms) for v in cols.values()):
         raise ToolError("source_unavailable", "SEC submissions: filing columns have different lengths")
+    extra = {k: recent.get(k) for k in ("primaryDocument", "filingDate", "reportDate")}
+    extra = {k: v for k, v in extra.items() if isinstance(v, list) and len(v) == len(forms)}
     rows = [{"form": forms[i], "accepted": cols["acceptanceDateTime"][i], "items": cols["items"][i],
-             "accession": cols["accessionNumber"][i]} for i in range(len(forms))]
+             "accession": cols["accessionNumber"][i], "primary_doc": (extra.get("primaryDocument") or [""] * len(forms))[i],
+             "filed": (extra.get("filingDate") or [""] * len(forms))[i],
+             "report_date": (extra.get("reportDate") or [""] * len(forms))[i]} for i in range(len(forms))]
     return cik, rows, url, result.fetched_at
 
 
@@ -194,7 +200,7 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
                  source=SEC_SOURCE, url=FILING_URL.format(cik=int(cik), acc=acc),
                  locator=f"accepted {f['accepted_local']} (SEC stamp {f['accepted']} UTC); 16:00 New York cutoff; "
                          f"tags approved by {tags['approved_by']}",
-                 retrieved_at=sec_at, source_tier="T1")
+                 retrieved_at=sec_at, source_tier="T1", available_at=common.sec_accepted_utc(f["accepted"]))
         f["id"] = fid
         if f["session"]:
             filing_ids.setdefault(f["session"], []).append(fid)
@@ -230,7 +236,7 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
             zid = ev(fact=f"Company-specific move vs {BENCH} on {s} ({ticker})", value=round(float(zi), 4), unit="sd",
                      period=s, source=PRICE_SOURCE, url=price_url,
                      locator=f"excess log return {float(xi):.5f} / prior-20-session sd {float(si):.5f}; adjusted closes",
-                     source_tier="T2")
+                     source_tier="T2", available_at=common.bar_available_at(s, stock_at))
             sid = ev(fact=f"News state on {s} ({ticker})", value=state, unit="state", period=s,
                      source="move.py rule on SEC 8-K labels and the move", url=sec_url or price_url,
                      locator=f"CONFIRMED: new news filing and |z|>={Z_BIG}; SHRUGGED: new news filing and |z|<{Z_SMALL}; "
@@ -266,7 +272,8 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
         rid = ev(fact=f"5-session reversal measure ({ticker})", value=round(float(rev), 4), unit="sd",
                  period=f"{sessions[i - 4]}/{last}", source=PRICE_SOURCE, url=price_url,
                  locator="-(sum of the last 5 company-specific log returns vs SPY) / (prior-20-session sd x sqrt 5); "
-                         "positive = recent underperformance", source_tier="T2")
+                         "positive = recent underperformance", source_tier="T2",
+                 available_at=common.bar_available_at(last, stock_at))
         reversal = {"value": round(float(rev), 4), "id": rid, "usable": gate["value"] == "on"}
     else:
         reversal = {"value": None, "usable": False}

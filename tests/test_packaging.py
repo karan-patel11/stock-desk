@@ -16,7 +16,7 @@ import pandas as pd
 import pytest
 
 import stockdesk
-from stockdesk import cli, common, fund, move, precedent, tech
+from stockdesk import cli, common, deals, filings, fund, move, precedent, tech
 
 ROOT = Path(__file__).resolve().parent.parent
 TODAY = date(2026, 11, 4)
@@ -44,7 +44,22 @@ CASES = {
     "confidence": ["--run", "{run}", "--horizon", "medium", "--direction", "bullish", "--fund", "bullish",
                    "--tech", "bullish", "--sent", "not_measured"],
     "evidence-table": ["--run", "{run}"],
+    "deals": ["TSTCO", "--run", "{run}"],
+    "filings": ["TSTCO", "--run", "{run}"],
 }
+RISK = " ".join(["Tariffs on imported footwear could raise our costs."] * 60)
+TENK = f"<p>Item 1A. Risk Factors</p><p>{RISK}</p><p>Item 1B. Unresolved Staff Comments</p>"
+
+
+def submissions_with_filings(text: str) -> str:
+    """The synthetic submissions document plus a filings block: one Schedule 13G and one 10-K."""
+    sub = json.loads(text)
+    sub["filings"] = {"recent": {
+        "form": ["SC 13G", "10-K"], "acceptanceDateTime": ["2026-02-10T16:00:00.000Z", "2026-07-24T20:30:00.000Z"],
+        "items": ["", ""], "accessionNumber": ["0001234567-26-000001", "0001234567-26-000002"],
+        "primaryDocument": ["", "tstco-10k.htm"], "filingDate": ["2026-02-10", "2026-07-24"],
+        "reportDate": ["", "2026-05-31"]}}
+    return json.dumps(sub)
 SHIM = {name: ROOT / "tools" / f"{name.replace('-', '_')}.py" for name in CASES}
 
 
@@ -57,7 +72,9 @@ class Resp:
 def sources(monkeypatch, fixtures_dir):
     routes = {
         fund.TICKERS_URL: (fixtures_dir / "synthetic_company_tickers.json").read_text(),
-        fund.SUBMISSIONS_URL.format(cik=CIK10): (fixtures_dir / "synthetic_submissions_tstco.json").read_text(),
+        fund.SUBMISSIONS_URL.format(cik=CIK10): submissions_with_filings(
+            (fixtures_dir / "synthetic_submissions_tstco.json").read_text()),
+        filings.DOC_URL.format(cik=1234567, acc="000123456726000002", doc="tstco-10k.htm"): TENK,
         fund.FACTS_URL.format(cik=CIK10): (fixtures_dir / "synthetic_companyfacts_tstco.json").read_text(),
     }
 
@@ -73,7 +90,7 @@ def sources(monkeypatch, fixtures_dir):
     monkeypatch.setattr(common, "_requests_get", fake_get)
     monkeypatch.setattr(common, "fetch_prices",
                         lambda t, **k: (PRICES if t == "NKE" else PRICES * 0.5, "2026-11-04T12:00:00Z"))
-    for module in (fund, tech, precedent, move):  # pin "today" so the fixtures never go stale
+    for module in (fund, tech, precedent, move, deals):  # pin "today" so the fixtures never go stale
         monkeypatch.setattr(module, "main", functools.partial(module.main, today=TODAY))
 
 

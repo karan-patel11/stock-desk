@@ -1,0 +1,359 @@
+"""B3: connectors. One synthetic world (SEC submissions with 8-K, 13D/13G and 10-K filings, companyfacts, a 10-K
+document, GDELT, prices) behind the network fakes; no real requests."""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from datetime import datetime, timezone
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from stockdesk import common, deals, filings, fund, news, precedent
+from stockdesk.common import ToolError
+from stockdesk.engine import connectors, events
+
+NOW = datetime(2026, 11, 4, 22, 0, tzinfo=timezone.utc)
+CIK10, CIK = "0001234567", "1234567"
+SESSIONS = [d.strftime("%Y-%m-%d") for d in pd.bdate_range(end="2026-11-04", periods=620)]
+DOC = "tstco-20260531.htm"
+
+# (form, acceptanceDateTime UTC, items, primaryDocument, reportDate)
+FILINGS = [
+    ("8-K", "2024-06-27T20:05:00.000Z", "2.02;9.01", "", ""),      # after the close: next session
+    ("8-K", "2024-09-26T13:00:00.000Z", "2.02;9.01", "", ""),      # before the open: same session
+    ("8-K", "2024-12-19T21:10:00.000Z", "2.02", "", ""),
+    ("8-K", "2025-03-20T20:30:00.000Z", "2.02;7.01;9.01", "", ""),
+    ("8-K", "2025-06-26T20:15:00.000Z", "2.02", "", ""),
+    ("8-K", "2025-09-25T20:15:00.000Z", "2.02", "", ""),
+    ("8-K", "2025-11-03T12:00:00.000Z", "1.01;9.01", "", ""),      # a deal
+    ("SC 13G/A", "2026-02-10T16:00:00.000Z", "", "", ""),          # a stake
+    ("10-K", "2026-07-24T20:30:00.000Z", "", DOC, "2026-05-31"),
+    ("8-K", "2026-08-20T20:00:00.000Z", "5.02", "", ""),           # neither
+    ("SCHEDULE 13D", "2026-10-01T15:00:00.000Z", "", "", ""),      # a stake, post-2024 form name
+]
+RISK = " ".join(["Tariffs on imported footwear could raise our costs and reduce our margins."] * 60)
+SEGMENT = " ".join(["The company reports two segments, North America and International, by region."] * 40)
+TENK_HTML = f"""<html><head><style>p {{color: red}}</style></head><body>
+<p>Table of Contents</p><p>Item 1A. Risk Factors 12</p><p>Item 1B. Unresolved Staff Comments 20</p>
+<p>Item 1. Business</p><p>We sell footwear across our reportable segments in many regions.</p>
+<p>Item 1A. Risk Factors</p><p>{RISK}</p>
+<p>Item 1B. Unresolved Staff Comments</p><p>None.</p>
+<p>Item 8. Financial Statements</p>
+<p>Note 12. Segment Information</p><p>{SEGMENT}</p>
+<p>Note 13. Subsequent Events</p><p>None.</p></body></html>"""
+ARTICLES = {"articles": [
+    {"url": "https://www.reuters.com/a", "title": "Test Footwear results beat as tariffs weigh",
+     "seendate": "20261103T140000Z", "domain": "reuters.com", "language": "English", "sourcecountry": "US"},
+    {"url": "https://finance.yahoo.com/b", "title": "Test Footwear tariffs hit margins",
+     "seendate": "20261102T090000Z", "domain": "finance.yahoo.com", "language": "English", "sourcecountry": "US"},
+]}
+TONE = {"timeline": [{"series": "Average Tone", "data": [{"date": "20261101T000000Z", "value": -1.0},
+                                                         {"date": "20261102T000000Z", "value": -2.0}]}]}
+
+
+def submissions(rows=FILINGS) -> str:
+    base = {"cik": CIK, "name": "Test Footwear Co", "sic": "3021", "fiscalYearEnd": "0531", "tickers": ["TSTCO"]}
+    base["filings"] = {"recent": {
+        "form": [r[0] for r in rows], "acceptanceDateTime": [r[1] for r in rows], "items": [r[2] for r in rows],
+        "accessionNumber": [f"0001234567-{r[1][2:4]}-{n:06d}" for n, r in enumerate(rows)],
+        "primaryDocument": [r[3] for r in rows], "filingDate": [r[1][:10] for r in rows],
+        "reportDate": [r[4] for r in rows]}}
+    return json.dumps(base)
+
+
+def frames():
+    rng = np.random.default_rng(1)
+    n = len(SESSIONS)
+    spy = 400 * np.exp(np.cumsum(rng.normal(0, 0.008, n)))
+    xly = 180 * np.exp(np.cumsum(rng.normal(0, 0.009, n)))
+    stock = 50 * (spy / spy[0]) * np.exp(np.cumsum(rng.normal(0, 0.006, n)))
+    make = lambda c: pd.DataFrame({"Open": c, "High": c * 1.01, "Low": c * 0.99, "Close": c,
+                                   "Volume": np.full(n, 1e6)}, index=SESSIONS)
+    return {"TSTCO": make(stock), "SPY": make(spy), "XLY": make(xly)}
+
+
+class Resp:
+    def __init__(self, text, status=200):
+        self.text, self.status_code, self.headers = text, status, {}
+
+
+@pytest.fixture
+def world(monkeypatch, fixtures_dir, _isolated_home):
+    home = _isolated_home
+    (home / "config" / "news_names.json").write_text(json.dumps({"TSTCO": "Test Footwear"}))
+    etf = json.loads((common.bundled("config", "sector_etf.json")).read_text())
+    etf["overrides"]["TSTCO"] = "XLY"
+    (home / "config" / "sector_etf.json").write_text(json.dumps(etf))
+    monkeypatch.setattr(common, "utc_now", lambda: NOW)
+    prices = frames()
+    monkeypatch.setattr(common, "fetch_prices",
+                        lambda t, **k: (prices[t], "2026-11-04T22:00:00Z") if t in prices
+                        else (_ for _ in ()).throw(ToolError("no_data", f"no prices for {t}")))
+    state = {
+        "routes": {
+            fund.TICKERS_URL: (fixtures_dir / "synthetic_company_tickers.json").read_text(),
+            fund.SUBMISSIONS_URL.format(cik=CIK10): submissions(),
+            fund.FACTS_URL.format(cik=CIK10): (fixtures_dir / "synthetic_companyfacts_tstco.json").read_text(),
+            filings.DOC_URL.format(cik=int(CIK), acc="000123456726000008", doc=DOC): TENK_HTML,
+        },
+        "status": {}, "calls": [], "times": [],
+    }
+
+    def fake_get(url, headers=None, timeout=None):
+        state["calls"].append(url)
+        state["times"].append((time.monotonic(), url))
+        for key, status in state["status"].items():
+            if key in url:
+                return Resp("error", status)
+        if "mode=artlist" in url:
+            return Resp(json.dumps(ARTICLES))
+        if "mode=timelinetone" in url:
+            return Resp(json.dumps(TONE))
+        body = state["routes"].get(url)
+        return Resp(body) if body is not None else Resp("not found", 404)
+
+    monkeypatch.setattr(common, "_requests_get", fake_get)
+    return state
+
+
+def log_for(run):
+    log = events.EventLog()
+    log.start_run(run, "TSTCO", "medium", dict(calls=14, core=8, repair=5, verdict_retry=1, rounds=2, human=3),
+                  adapter="scripted", model="none", as_of=common.utc_iso(NOW))
+    return log
+
+
+def entries(run, ids):
+    return [common.read_evidence(run, i) for i in ids]
+
+
+# ---------------- all connectors together ----------------
+
+def test_every_connector_runs_in_parallel_and_reports_through_fetch_done(world, run_id):
+    log = log_for(run_id)
+    results = connectors.fetch_all(log, run_id, "TSTCO")
+    assert {n: r.status for n, r in results.items()} == {n: "ok" for n in connectors.DEFAULT}, \
+        {n: r.detail for n, r in results.items()}
+    fetches = [e for e in log.events(run_id) if e["type"] == "fetch_done"]
+    reported = [x["id"] for e in fetches for x in e["payload"]["entries"]]
+    assert sorted(reported, key=lambda i: int(i[1:])) == sorted(
+        [i for r in results.values() for i in r.ids], key=lambda i: int(i[1:]))
+    for e in fetches:   # each payload is valid, strict, timed and under the size limit
+        events.validate("fetch_done", "controller", e["payload"])
+        assert len(events.encode(e["payload"]).encode()) <= events.MAX_PAYLOAD and e["payload"]["ms"] >= 0
+    for eid in reported:   # every entry says when it became public, never after the run's as-of time
+        entry = common.read_evidence(run_id, eid)
+        assert entry["available_at"] <= common.utc_iso(NOW), entry
+
+
+def test_a_failing_connector_does_not_stop_the_others(world, run_id):
+    world["status"]["api.gdeltproject.org"] = 429
+    log = log_for(run_id)
+    results = connectors.fetch_all(log, run_id, "TSTCO", ["news", "deals", "tech"])
+    assert results["news"].status == "failed" and results["news"].detail.startswith("rate_limited:")
+    assert results["deals"].status == "ok" and results["tech"].status == "ok"
+    news_events = [e["payload"] for e in log.events(run_id)
+                   if e["type"] == "fetch_done" and e["payload"]["connector"] == "news"]
+    assert news_events == [{"connector": "news", "status": "failed", "detail": results["news"].detail,
+                            "ms": results["news"].ms, "entries": []}]
+
+
+@pytest.mark.parametrize("name, break_it, status, code", [
+    ("fund", lambda w: w["status"].update({"companyfacts": 503}), "failed", "source_unavailable"),
+    ("deals", lambda w: w["routes"].update({fund.SUBMISSIONS_URL.format(cik=CIK10): submissions(FILINGS[:6])}),
+     "no_data", "no_data"),
+    ("precedent", lambda w: w["routes"].update({fund.SUBMISSIONS_URL.format(cik=CIK10): submissions(FILINGS[6:])}),
+     "no_data", "no_data"),
+    ("filings", lambda w: w["routes"].update({filings.DOC_URL.format(cik=int(CIK), acc="000123456726000008",
+                                                                    doc=DOC): "<p>Item 1. Business</p>"}),
+     "no_data", "no_data"),
+    ("news", lambda w: w["status"].update({"api.gdeltproject.org": 429}), "failed", "rate_limited"),
+    ("tech", lambda w: None, "ok", None),
+])
+def test_typed_errors_become_statuses(world, run_id, name, break_it, status, code):
+    break_it(world)
+    result = connectors.run_one(run_id, "TSTCO", name)
+    assert result.status == status
+    assert (result.detail or "").split(":")[0] == (code or "")
+    if status != "ok":
+        assert result.ids == []
+
+
+def test_an_unexpected_exception_fails_closed_and_typed(world, run_id, monkeypatch):
+    monkeypatch.setattr(deals, "classify", lambda *a: 1 / 0)
+    result = connectors.run_one(run_id, "TSTCO", "deals")
+    assert (result.status, result.detail, result.ids) == ("failed", "source_unavailable: internal error ZeroDivisionError", [])
+
+
+def test_unknown_connector_is_bad_input(world, run_id):
+    with pytest.raises(ToolError, match="unknown connector"):
+        connectors.run_one(run_id, "TSTCO", "astrology")
+
+
+def test_a_second_run_is_served_from_the_cache(world, run_id):
+    connectors.fetch_all(log_for(run_id), run_id, "TSTCO")
+    first = len(world["calls"])
+    assert first > 0
+    second_run = common.new_run_id()
+    common.set_current_run(second_run)
+    results = connectors.fetch_all(log_for(second_run), second_run, "TSTCO")
+    assert all(r.status == "ok" for r in results.values())
+    assert len(world["calls"]) == first   # no request at all the second time
+
+
+def test_big_results_are_split_under_the_payload_limit(world, run_id):
+    ids = [common.write_evidence(run_id, tool="t.py", fact=f"Fact {n} " + "x" * 300, value=n, unit="count",
+                                 period="2026-11-04", source="s", url="", locator="l", source_tier="T1")["id"]
+           for n in range(150)]
+    parts = connectors.payloads(run_id, connectors.Result("fund", "ok", ids, None, 1.0))
+    assert len(parts) > 1
+    assert [x["id"] for p in parts for x in p["entries"]] == ids
+    for p in parts:
+        events.validate("fetch_done", "controller", p)
+        assert len(events.encode(p).encode()) <= events.MAX_PAYLOAD
+
+
+# ---------------- SEC pacing ----------------
+
+def test_sec_requests_stay_under_ten_per_second_across_threads(world, monkeypatch):
+    """Paced for real (no fake sleep): 30 distinct SEC requests from 6 threads."""
+    monkeypatch.setattr(common, "_sleep", time.sleep)
+    for n in range(30):
+        world["routes"][f"https://data.sec.gov/paced/{n}.json"] = "{}"
+
+    def worker(k):
+        for n in range(k, 30, 6):
+            common.http_get(f"https://data.sec.gov/paced/{n}.json", sec=True, min_interval=fund.SEC_INTERVAL)
+
+    threads = [threading.Thread(target=worker, args=(k,)) for k in range(6)]
+    t0 = time.monotonic()
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    stamps = sorted(t for t, url in world["times"] if "/paced/" in url)
+    assert len(stamps) == 30
+    worst = max(sum(1 for s in stamps if start <= s < start + 1.0) for start in stamps)
+    gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+    print(f"\nSEC pacing: 30 requests in {time.monotonic() - t0:.2f} s, worst 1-second window {worst}, "
+          f"smallest gap {min(gaps) * 1000:.0f} ms")
+    assert worst < 10 and min(gaps) >= fund.SEC_INTERVAL * 0.9
+
+
+def test_sec_pacing_holds_when_every_sec_connector_runs_at_once(world, run_id, monkeypatch):
+    monkeypatch.setattr(common, "_sleep", time.sleep)
+    connectors.fetch_all(log_for(run_id), run_id, "TSTCO", ["fund", "move", "precedent", "deals", "filings"])
+    stamps = sorted(t for t, url in world["times"] if "sec.gov" in url)
+    assert len(stamps) >= 4
+    assert max(sum(1 for s in stamps if start <= s < start + 1.0) for start in stamps) < 10
+
+
+# ---------------- per connector ----------------
+
+def test_precedent_takes_events_from_8k_item_2_02(world, run_id):
+    _, ids, data = precedent.main(["TSTCO", "--from-8k", "--run", run_id])
+    assert data["event_source"] == "SEC 8-K item 2.02" and data["windows"] == [5, 30, 90, 250]
+    days = [e["date"] for e in data["events"]]
+    assert days[:2] == ["2024-06-28", "2024-09-26"]   # 16:00 New York cutoff: after the close rolls forward
+    assert len(days) == 6                              # the 1.01, 5.02 and 13D filings are not earnings
+    first = common.read_evidence(run_id, data["events"][0]["id"])
+    assert first["source_tier"] == "T1" and first["available_at"] == "2024-06-27T20:05:00Z"
+    excess = common.read_evidence(run_id, data["events"][0]["windows"]["5"]["excess"]["id"])
+    assert excess["source_tier"] == "T2"               # DECISIONS A15: weakest of T1 date and T2 prices
+    assert excess["available_at"] == common.session_close_utc(excess["period"].split("/")[1])
+    assert data["summary"]["250"]["n"] >= 1
+
+
+def test_precedent_caller_dates_still_work_and_stay_unrated(world, run_id):
+    _, _, data = precedent.main(["TSTCO", "--dates", "2025-06-27", "--etf", "XLY", "--run", run_id])
+    x = common.read_evidence(run_id, data["events"][0]["windows"]["5"]["excess"]["id"])
+    assert x["source_tier"] == "unrated" and data["event_source"] == "caller"
+    with pytest.raises(ToolError, match="--urls goes with --dates"):
+        precedent.main(["TSTCO", "--from-8k", "--urls", "https://x", "--run", run_id])
+
+
+def test_deals_lists_stakes_and_deal_items_with_acceptance_times(world, run_id):
+    _, ids, data = deals.main(["TSTCO", "--days", "730", "--run", run_id])
+    assert [(f["kind"], f["what"]) for f in data["filings"]] == [
+        ("deal", "8-K item 1.01 (material definitive agreement)"), ("stake", "Schedule 13G/A"),
+        ("stake", "Schedule 13D")]
+    stake = common.read_evidence(run_id, data["filings"][1]["id"])
+    assert stake["source_tier"] == "T1" and stake["available_at"] == "2026-02-10T16:00:00Z"
+    count = common.read_evidence(run_id, data["counts"]["stake"]["id"])
+    assert count["value"] == 2 and count["derived_from"] == [f["id"] for f in data["filings"][1:]]
+    _, _, recent = deals.main(["TSTCO", "--days", "60", "--run", run_id])
+    assert [f["what"] for f in recent["filings"]] == ["Schedule 13D"] and recent["counts"]["deal"] is None
+
+
+def test_filings_stores_item_1a_and_segments_and_checks_quotes(world, run_id):
+    _, ids, data = filings.main(["TSTCO", "--run", run_id])
+    risk = filings.read_part(data["cik"], data["accession"], "item_1a")
+    assert risk.startswith("Item 1A. Risk Factors") and "Unresolved" not in risk and len(risk) > 2000
+    assert filings.quote_in(risk, "tariffs on imported  footwear could raise our costs")
+    assert not filings.quote_in(risk, "tariffs will double our margins")
+    seg = filings.read_part(data["cik"], data["accession"], "segments")
+    assert "North America and International" in seg and "Subsequent Events" not in seg
+    entry = common.read_evidence(run_id, data["parts"]["item_1a"]["id"])
+    assert entry["source_tier"] == "T1" and entry["available_at"] == "2026-07-24T20:30:00Z"
+    assert data["parts"]["item_1a"]["sha256"] in entry["locator"]
+
+
+def test_filings_without_a_segment_note_lists_it_unavailable(world, run_id):
+    url = filings.DOC_URL.format(cik=int(CIK), acc="000123456726000008", doc=DOC)
+    world["routes"][url] = TENK_HTML.split("<p>Note 12.")[0] + "</body></html>"
+    _, _, data = filings.main(["TSTCO", "--run", run_id])
+    assert "segments" not in data["parts"] and data["unavailable"][0]["part"] == "segments"
+
+
+def test_news_tiers_apply_only_once_approved(world, run_id, _isolated_home):
+    _, _, data = news.main(["--ticker", "TSTCO", "--run", run_id])
+    assert [a["tier"] for a in data["articles"]] == ["unrated", "unrated"]
+    first = common.read_evidence(run_id, data["articles"][0]["id"])
+    assert first["available_at"] == "2026-11-03T14:00:00Z"
+    cfg = json.loads(common.bundled("config", "publisher_tiers.json").read_text())
+    cfg["approved_by"] = "test owner"
+    (_isolated_home / "config" / "publisher_tiers.json").write_text(json.dumps(cfg))
+    _, _, data = news.main(["--ticker", "TSTCO", "--run", run_id])
+    assert [a["tier"] for a in data["articles"]] == ["T3", "T4"]
+    assert news.tier_for("uk.reuters.com", {"reuters.com": "T3"}) == "T3"
+    assert news.tier_for("notreuters.com", {"reuters.com": "T3"}) == "unrated"
+
+
+def test_fund_entries_carry_the_filing_acceptance_time(world, run_id):
+    acc = json.loads((world["routes"][fund.FACTS_URL.format(cik=CIK10)]))
+    accns = sorted({f["accn"] for u in acc["facts"]["us-gaap"].values() for fs in u["units"].values() for f in fs})
+    rows = [("10-Q", f"2026-0{1 + n % 8}-1{n % 9}T20:00:00.000Z", "", "", "") for n in range(len(accns))]
+    sub = json.loads(submissions(rows))
+    sub["filings"]["recent"]["accessionNumber"] = accns
+    world["routes"][fund.SUBMISSIONS_URL.format(cik=CIK10)] = json.dumps(sub)
+    _, ids, _ = fund.main(["TSTCO", "--run", run_id])
+    known = dict(zip(accns, (common.sec_accepted_utc(r[1]) for r in rows)))
+    checked = 0
+    for entry in entries(run_id, ids):
+        accn = next((a for a in accns if f"accn {a}" in entry["locator"]), None)
+        if accn and not entry["derived_from"]:
+            assert entry["available_at"] == known[accn]
+            checked += 1
+    assert checked > 10
+
+
+def test_tech_entries_are_available_at_the_bar_close(world, run_id):
+    _, ids, _ = __import__("stockdesk.tech", fromlist=["main"]).main(["TSTCO", "--run", run_id])
+    for entry in entries(run_id, ids):
+        if entry["derived_from"]:   # "latest cross" is known once its inputs are: the last bar, not the cross date
+            parents = entries(run_id, entry["derived_from"])
+            assert entry["available_at"] == max(p["available_at"] for p in parents)
+            continue
+        assert entry["available_at"] == min(common.session_close_utc(entry["period"].split("/")[-1]),
+                                            entry["retrieved_at"])
+
+
+def test_market_time_helpers():
+    assert common.session_close_utc("2026-07-01") == "2026-07-01T20:00:00Z"   # EDT
+    assert common.session_close_utc("2026-12-01") == "2026-12-01T21:00:00Z"   # EST
+    assert common.bar_available_at("2026-12-01", "2026-12-01T18:00:00Z") == "2026-12-01T18:00:00Z"
+    assert common.sec_accepted_utc("2026-02-03T21:05:12.000Z") == "2026-02-03T21:05:12Z"
+    assert common.sec_accepted_utc("") is None

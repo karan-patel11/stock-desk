@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""precedent.py TICKER --dates 2023-09-15,2024-03-21 [--etf XLY] [--windows 5,30,90,250] [--urls U1,U2] [--run RUN]
+"""precedent.py TICKER (--dates 2023-09-15,2024-03-21 [--urls U1,U2] | --from-8k) [--etf XLY] [--windows 5,30,90,250] [--run RUN]
 
 For each past event: the stock's return minus its sector ETF's return over each window, then the
 mean across events. Uses total-return (adjusted) closes for both.
@@ -12,6 +12,12 @@ Convention (stored in every entry's locator so it is auditable):
 An event whose window is not fully inside the price history is skipped for that window, with the reason.
 small_sample is true when fewer than 3 events could be used. --urls (same order as --dates) are the
 opened source pages for each event date; missing ones are reported in data.warnings.
+
+--from-8k takes the events from SEC instead of the caller: every Form 8-K carrying item 2.02 (Results of Operations,
+labelled by config/tags_8k.json through move.py, never a second copy of the rules), its event date the session the
+market first saw it (acceptance time UTC -> New York, at or after the 16:00 close -> next session). Default windows
+5,30,90,250; at most MAX_8K_EVENTS, the most recent. Those event dates are T1 entries, so the returns and excess
+returns derived from them are T2 (DECISIONS A15).
 """
 from __future__ import annotations
 
@@ -20,11 +26,13 @@ from bisect import bisect_left
 from datetime import date, datetime, timedelta
 from typing import Any, Sequence
 
-from . import common
+from . import common, move
 from .common import ToolError
 
 SOURCE = "Yahoo Finance via yfinance (unofficial, disclosed): daily bars, total-return adjusted (auto_adjust=True)"
 MAX_EVENTS = 12
+MAX_8K_EVENTS = 40       # ASSUMED: about ten years of quarterly results; D3 shows n < 30 as cases, never as a signal
+EARNINGS_ITEM = "2.02"
 MAX_WINDOW = 250  # about one trading year: the long-horizon precedent window
 CONVENTION = ("day 0 = first session on/after the event date; base = close of the prior session; "
               "window N = close N sessions after the base; excess = stock return - ETF return")
@@ -61,12 +69,54 @@ def event_returns(stock, etf, event: str, window: int) -> dict[str, Any] | str:
             "stock_return": stock_ret, "etf_return": etf_ret, "excess": stock_ret - etf_ret}
 
 
+def earnings_filings(ticker: str) -> list[dict[str, Any]]:
+    """8-K filings carrying item 2.02, newest MAX_8K_EVENTS, from SEC submissions (labels via move.py)."""
+    tags = move.load_tags()
+    cik, rows, _url, _at = move._filings(ticker)
+    out = []
+    for r in rows:
+        if r["form"] != "8-K" or not r["accepted"]:
+            continue
+        label = move.label_filing(r["items"], tags)
+        accepted = common.sec_accepted_utc(r["accepted"])
+        if label is None or EARNINGS_ITEM not in label["codes"] or accepted is None:
+            continue
+        acc = r["accession"].replace("-", "")
+        out.append({**r, **label, "accepted_utc": accepted, "cik": cik,
+                    "url": move.FILING_URL.format(cik=int(cik), acc=acc)})
+    if not out:
+        raise ToolError("no_data", f"no 8-K item {EARNINGS_ITEM} filings for {ticker} in SEC recent filings")
+    out.sort(key=lambda f: (f["accepted_utc"], f["accession"]))
+    return out[-MAX_8K_EVENTS:]
+
+
+def earnings_events(filings: list[dict[str, Any]], sessions: list[str]
+                    ) -> tuple[list[tuple[str, str]], dict[str, dict[str, Any]], list[str]]:
+    """(event session, filing URL) pairs, the filing behind each session (the earliest accepted if two share one),
+    and warnings for filings the market had not seen by the last session."""
+    tags = move.load_tags()
+    by_session: dict[str, dict[str, Any]] = {}
+    skipped = []
+    for f in filings:
+        session, local = move.reaction_session(f["accepted"], sessions, tags)
+        if session is None:
+            skipped.append(f"8-K {f['accession']} reached the market after the last session in the price data")
+            continue
+        if session not in by_session:
+            by_session[session] = {**f, "accepted_local": local}
+    pairs = [(s, by_session[s]["url"]) for s in sorted(by_session)]
+    return pairs, by_session, skipped
+
+
 def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, list[str], dict[str, Any]]:
     parser = common.ContractParser(prog="precedent.py", description="Excess returns after past events.")
     parser.add_argument("ticker")
-    parser.add_argument("--dates", required=True, help="comma-separated event dates, YYYY-MM-DD")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--dates", help="comma-separated event dates, YYYY-MM-DD")
+    source.add_argument("--from-8k", action="store_true", help="events = SEC 8-K item 2.02 filings (earnings)")
     parser.add_argument("--etf", default=None, help="sector ETF ticker (default: config/sector_etf.json)")
-    parser.add_argument("--windows", default="5,30", help="comma-separated window lengths in sessions")
+    parser.add_argument("--windows", default=None, help="comma-separated window lengths in sessions "
+                                                        "(default 5,30; 5,30,90,250 with --from-8k)")
     parser.add_argument("--urls", default=None, help="comma-separated source URLs, same order as --dates")
     common.add_run_argument(parser)
     args = parser.parse_args(list(argv))
@@ -74,11 +124,18 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
     run = common.resolve_run(args.run)
     today_text = (today or common.utc_now().date()).isoformat()
 
-    dates = [common.parse_date(d) for d in parse_list(args.dates, "--dates")]
-    if len(set(dates)) != len(dates):
-        raise ToolError("bad_input", "--dates contains duplicates")
-    if len(dates) > MAX_EVENTS:
-        raise ToolError("bad_input", f"at most {MAX_EVENTS} events")
+    filings: list[dict[str, Any]] = []
+    if args.from_8k:
+        if args.urls is not None:
+            raise ToolError("bad_input", "--urls goes with --dates; --from-8k links each event to its SEC filing")
+        filings = earnings_filings(ticker)
+        dates = sorted({f["accepted_utc"][:10] for f in filings})
+    else:
+        dates = [common.parse_date(d) for d in parse_list(args.dates, "--dates")]
+        if len(set(dates)) != len(dates):
+            raise ToolError("bad_input", "--dates contains duplicates")
+        if len(dates) > MAX_EVENTS:
+            raise ToolError("bad_input", f"at most {MAX_EVENTS} events")
     if any(d > today_text for d in dates):
         raise ToolError("bad_input", "an event date is in the future")
     urls: list[str | None] = [None] * len(dates)
@@ -89,7 +146,8 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
         if any(not u.startswith(("http://", "https://")) for u in urls):
             raise ToolError("bad_input", "every --urls entry must start with http:// or https://")
     try:
-        windows = sorted({int(w) for w in parse_list(args.windows, "--windows")})
+        default_windows = "5,30,90,250" if args.from_8k else "5,30"
+        windows = sorted({int(w) for w in parse_list(args.windows or default_windows, "--windows")})
     except ValueError as exc:
         raise ToolError("bad_input", "--windows must be integers") from exc
     if any(not 1 <= w <= MAX_WINDOW for w in windows):
@@ -115,21 +173,36 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
     used_events: set[str] = set()
 
     def record(fact: str, value: Any, unit: str, period: str, source: str, url: str, locator: str,
-               derived_from: list[str] | None = None, tier: str = "T2") -> str:
+               derived_from: list[str] | None = None, tier: str = "T2", available_at: str | None = None) -> str:
         entry = common.write_evidence(run, tool="precedent.py", fact=fact, value=value, unit=unit, period=period,
                                       source=source, url=url, locator=locator, derived_from=derived_from,
                                       source_tier=tier,
-                                      retrieved_at=retrieved_at)
+                                      retrieved_at=retrieved_at, available_at=available_at)
         ids.append(entry["id"])
         return entry["id"]
 
+    sessions = sorted(set(stock_close.index) & set(etf_close.index))
+    if args.from_8k:
+        pairs, sec_events, skipped = earnings_events(filings, sessions)
+        warnings.extend(skipped)
+        if not pairs:
+            raise ToolError("no_data", f"no 8-K item {EARNINGS_ITEM} filing for {ticker} falls inside the price history")
+
     for event, url in pairs:
-        if url is None:
-            warnings.append(f"no source URL supplied for event {event}; the chief must not present it as sourced")
-        event_id = record(f"Precedent event date for {ticker}", event, "date", event,
-                          "Supplied by the caller from an opened source" if url else "Supplied by the caller (no source URL)",
-                          url or "none supplied", "event date as given to precedent.py",
-                          tier="unrated")  # a date the caller read on a web page, not market data
+        if args.from_8k:
+            f = sec_events[event]
+            event_id = record(f"Earnings 8-K (item {EARNINGS_ITEM}) reaction session for {ticker}", event, "date", event,
+                              move.SEC_SOURCE, url,
+                              f"accession {f['accession']}, accepted {f['accepted_local']} (SEC stamp {f['accepted']} "
+                              f"UTC); 16:00 New York cutoff; items {';'.join(f['codes'])}",
+                              tier="T1", available_at=f["accepted_utc"])
+        else:
+            if url is None:
+                warnings.append(f"no source URL supplied for event {event}; the chief must not present it as sourced")
+            event_id = record(f"Precedent event date for {ticker}", event, "date", event,
+                              "Supplied by the caller from an opened source" if url else "Supplied by the caller (no source URL)",
+                              url or "none supplied", "event date as given to precedent.py",
+                              tier="unrated")  # a date the caller read on a web page, not market data
         row: dict[str, Any] = {"date": event, "id": event_id, "url": url, "windows": {}, "skipped": {}}
         for window in windows:
             result = event_returns(stock_close, etf_close, event, window)
@@ -138,10 +211,12 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
                 continue
             locator = f"{CONVENTION}; day0 {result['day0']}"
             period = f"{result['base_date']}/{result['end_date']}"
+            closed = common.bar_available_at(result["end_date"], retrieved_at)
             s_id = record(f"{ticker} return, {window} sessions after {event}", round(result["stock_return"], 6),
-                          "ratio", period, SOURCE, history, locator)
+                          "ratio", period, SOURCE, history, locator, available_at=closed)
             e_id = record(f"{etf} return, {window} sessions after {event}", round(result["etf_return"], 6),
-                          "ratio", period, SOURCE, f"https://finance.yahoo.com/quote/{etf}/history/", locator)
+                          "ratio", period, SOURCE, f"https://finance.yahoo.com/quote/{etf}/history/", locator,
+                          available_at=closed)
             x_id = record(f"Excess return of {ticker} vs {etf}, {window} sessions after {event}",
                           round(result["excess"], 6), "ratio", period, "Derived by precedent.py from ledger entries",
                           history, f"{locator}; excess = stock return - ETF return", derived_from=[s_id, e_id, event_id])
@@ -175,6 +250,7 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
 
     data = {
         "ticker": ticker, "etf": etf, "windows": windows, "convention": CONVENTION, "events": events_out,
+        "event_source": f"SEC 8-K item {EARNINGS_ITEM}" if args.from_8k else "caller",
         "summary": summary, "n_events_used": len(used_events), "small_sample": len(used_events) < 3,
         "warnings": warnings, "retrieved_at": retrieved_at,
     }
