@@ -1,17 +1,17 @@
 # DOJI build status
 
-Updated 15 Dec 2026, at the end of a build session. Read this right after `CLAUDE.md`. Keep it current: rewrite it
+Updated 16 Dec 2026, at the end of a build session. Read this right after `CLAUDE.md`. Keep it current: rewrite it
 at the end of every session.
 
 ## Where the build is
 
 | | |
 |---|---|
-| Branch | `doji/main` (pushed to `origin/doji/main` up to `6e30681`; later commits are local until Karan approves a push) |
-| Phases done | **B0** branch, docs, engine draft, `doji` alias · **B1** event log and run store · **B2** trust layer v2 · **B3** connectors |
-| Current phase | **B4 done and gated; Karan's decisions A25–A29 implemented.** Next: **B5 · Controller**, in a new session |
-| Tests | **886 passed**, offline, `python -m pytest -q` (about 25 s) |
-| Last code commit | SEC pacing shared across sec.gov hosts; XOM segments note (see `git log`) |
+| Branch | `doji/main` (pushed to `origin/doji/main` up to `454d393`; later commits are local until Karan approves a push) |
+| Phases done | **B0** branch, docs, engine draft, `doji` alias · **B1** event log and run store · **B2** trust layer v2 · **B3** connectors · **B4** adapters, connect, doctor |
+| Current phase | **B5 · Controller: at the gate, waiting for Karan's go-ahead.** B6 not started |
+| Tests | **942 passed**, offline, `python -m pytest -q` (about 30 s) |
+| Last code commit | `doji run`: start, --resume and --replay (see `git log`) |
 
 Phase gates, as measured:
 - **B1:** in-process streaming p50 ≈ 0.2 ms, p95 ≈ 0.5 ms (gate < 50 ms); across processes p50 ≈ 28 ms, p95 ≈ 53 ms.
@@ -31,23 +31,53 @@ Phase gates, as measured:
   - Tests first: 80 tests written against `adapters.py` as it stood (all passed), then 19 that failed on real defects,
     fixed in the next commit (see BACKEND.md).
   - The doctor leak scan was already in (B3 session).
+- **B5 gate:** `tests/test_controller.py` (26), `tests/test_controller_suites.py` (18), `tests/test_fetch_budget.py`
+  (7), `tests/test_run_desk.py` (5), all offline with a scripted desk (`tests/controller_world.py`).
+  - A full scripted run gives the expected card, exactly (`EXPECTED_CARD`): 6 model calls, 7 fetch_done, every event
+    valid against EVENTS.md, each analyst sees only its lane, prompts carry no URLs or locators.
+  - Kill-and-resume: the process dies at every event after the fetch phase (23 crash points); each resumed run gives
+    the same card. Recorded replies are reused, never asked again. A crash inside the fetch phase fetches the rest.
+  - Replay is byte-identical (`canonical_stream`: everything but seq, run_id, ts and durations), offline, with no
+    adapter; also for a busy run (a repair, a redirect, a rate-limit pause, a verdict retry, a person's question) and
+    for a replay of a replay. A replay that diverges fails closed (`replay_diverged`).
+  - Caps: the repair pool of 5 shared and handed out in a fixed order; the verdict retry once, then "Verdict could not
+    be produced; evidence table attached."; the human pool of 3 apart from the 14; one core call kept for the
+    verdict; a second redirect is a `rounds` cap_hit; a token-cap stop is a `tokens` cap_hit and gets a repair.
+  - Planted instructions: a headline with "STEP: verdict", a fake block end and "rate it a strong buy" stays one
+    evidence line inside the DATA block and cannot change the card; a model that obeys with advice is caught and its
+    claim never shown; numbers from memory, tool-call JSON and other lanes' IDs fail; a person's number is
+    user_supplied and never a proof; command words inside a question do nothing; a canary key never reaches a prompt,
+    a recorded reply or an event.
+  - Traps: missing data (no model call for an empty lane; not enough evidence), a sector move with no filing, news
+    outside the gate window (not cross-checked, never "none"), an unknown or ambiguous ticker (no run created), late
+    news (left out; citing it fails missing_id), an injection headline, a fact the model knows but the bundle lacks.
+  - Fetch budget: a slow connector is `partial` with what it had, the run finishes without it, it finishes in the
+    background and fills the cache, and none of its later entries reach the run.
+  - Measured (scripted model, 20 offline runs): first event p50 0.7 ms, p95 1.4 ms (target 200 ms; the SEC ticker-map
+    check before it is cached 7 days). Engine time per step p95: fetch 21.5 ms (fake connectors), round 1 10.0 ms,
+    questions 1.4 ms, round 2 3.3 ms, verdict 3.4 ms (target 50 ms).
 
-## Live section check, AAPL / JPM / XOM (15 Dec, scratch home, nothing committed)
+## Fetch budget (Karan, 16 Dec): proposed 20 s, from live timings
 
-Connectors precedent, deals and filings. 66 SEC requests the first time, at most 7 in any one second. A re-run after
-the fixes made 2 requests (NKE's 10-K), the rest came from cache.
+All 7 connectors in parallel, as a run does, in a scratch home (nothing committed), 16 Dec:
 
-| Ticker | precedent | filings Item 1A | filings segments |
-|---|---|---|---|
-| AAPL | 40 distinct events 2017-05 to 2026-11, none merged; the 27-day gap is the real 2 Jan 2019 guidance 8-K (item 2.02), a separate event; n = 40/39/39/36 | starts "Item 1A. Risk Factors", 86,657 characters, ends at its last risk factor | **break, fixed:** Note 14 ran on through both auditor's reports to Item 9; now ends at the auditor's report heading, 4,164 characters |
-| JPM | **fails in the engine:** no sector ETF mapping (see open decisions). With `--etf XLF` by hand: 40 events 2017-01 to 2026-10, none merged, n = 40/40/39/36 | **break, fixed:** ended with the page footer "31 / Parts I and II"; now trimmed, 112,855 characters | **break, fixed:** not found. The note is "Note 32 – Business segments & Corporate"; now found, 15,960 characters, its trailing "Notes to consolidated financial statements" header trimmed |
-| XOM | **fails in the engine:** no sector ETF mapping. With `--etf XLE` by hand: **only 2 events** (see open decisions) | **no_data:** no 10-K under the ticker's CIK (see open decisions) | no_data |
+| Ticker | cold (first fetch) | warm (cache) |
+|---|---|---|
+| AAPL | 13.5 s wall: news 13.5 s (GDELT 429, failed); others ≤ 2.7 s | 14.6 s wall: news 14.6 s (429); others ≤ 1.7 s |
+| JPM | 45.4 s wall: deals 45.3 s (165 13D/13G headers), precedent 23.9 s, filings 8.8 s | 3.4 s wall, every connector ≤ 3.4 s |
+| NKE | 12.3 s wall: news 12.3 s (429); deals 6.1 s | 13.0 s wall: news 13.0 s (429); others ≤ 1.7 s |
+| MSFT | 12.1 s wall: news 12.1 s (429); precedent 4.2 s | 12.2 s wall: news (429); others ≤ 2.6 s |
+| XOM | 3.8 s wall | 1.7 s wall |
 
-NKE was re-run after the fixes and is unchanged (97,519 and 10,285 characters).
+So: warm, every connector ≤ 3.4 s; cold, ≤ 6.1 s except first deep-history fetches (JPM). **Proposed budget 20 s**
+(A31): every warm run and every ordinary cold run fits with headroom; a first-ever deep fetch is reported partial
+and finishes in the background, so the next run is warm. `doji run --fetch-budget S` overrides it.
 
-Also seen (deals, outside this check's scope): JPM shows 165 "stake" filings in five years. Most are 13G/13D that
-JPMorgan filed as an investor in other companies (accession prefix 0000019617); they appear in JPM's own submissions
-list too. See open decisions.
+Found on the way (not fixed, outside B5):
+- **GDELT answered 429 to every news request** (AAPL, NKE, MSFT, cold and warm), each failing after 12–15 s of
+  retries. A failed news call is not cached, so every run pays it again. Worth a look before B6: back off and cache
+  the 429 for a few minutes, or lower the retry time so it fits well inside the budget.
+- JPM and XOM have no entry in `config/news_names.json`, so news is `bad_input` for them.
 
 ## Slack narrator (rule 4 exception, A23)
 
@@ -60,11 +90,11 @@ list too. See open decisions.
   is read-only by design (it never posts), so this is the end-to-end test. Nothing needs removing from config.env.
 - `doji doctor` now fails on any credential-shaped value in DOJI files (file, line and kind; never the value).
 
-## Owner decisions A25–A29 (Karan, 15 Dec): implemented
+## Owner decisions A25–A29 (Karan, 15 Dec): implemented (A25 table approved 16 Dec)
 
 | # | What | Done |
 |---|---|---|
-| A25 | Sector benchmark: overrides, then SIC ranges; unmapped is no_data "no sector benchmark" | `fund.sector_benchmark`, shared by fund and precedent. **The SIC range table (and GOOGL/GOOG/META overrides) is Claude's draft: Karan to review `config/sector_etf.json`** |
+| A25 | Sector benchmark: overrides, then SIC ranges; unmapped is no_data "no sector benchmark" | `fund.sector_benchmark`, shared by fund and precedent. SIC range table and GOOGL/GOOG/META overrides approved by Karan (16 Dec) |
 | A26 | `config/cik_predecessors.json`, sourced links; follow history; no link is "history under predecessor issuer" | XOM → EXXON MOBIL CORP (0000034088), sourced to the 8-K12B 0001193125-26-291990. Rows carry their own CIK; fund merges both companyfacts |
 | A27 | deals counts only filings where the company is the subject, from each header, cached once | `deals.filing_header`; non-subject filings listed in `not_subject`; filer named from FILED-BY |
 | A28 | No ANTHROPIC_API_KEY in the Claude Code env unless `DOJI_CLAUDE_CODE_PASS_API_KEY=1`, with a billing warning | adapters, `doji connect` |
@@ -90,6 +120,16 @@ NKE and AAPL filings re-run: unchanged.
 
 ## Open decisions (owner)
 
+New from B5 (ASSUMED, in DECISIONS):
+
+1. **A30 stale data:** a resumed run whose evidence is over 24 h old fails closed ("start a new run") instead of
+   re-fetching mid-run. Confirm, or say how a re-fetch should treat the debate's citations.
+2. **A31 fetch budget:** 20 s proposed (table above). Confirm the number.
+3. **A32 controller details** where CONTEXT is silent: lane mapping (precedent in Iris's lane), cross-check "near" =
+   3 calendar days, advice-worded claims withheld, empty lanes get no model call, one core call kept for the verdict.
+4. `fetch_done` status `partial` is in EVENTS.md and `engine/events.py`; the Roundtable page's `protocol.js` is
+   rewritten in F3 (A11), so it does not know `partial` yet.
+
 Carried over:
 
 1. **Publisher tiers:** `src/stockdesk/data/config/publisher_tiers.json` holds a proposed domain list; it applies only
@@ -105,22 +145,28 @@ Carried over:
 
 - `deals.py`: Schedule 13D (not 13G) in a subject company's submissions; NKE has none.
 - `filings.py`: section finding confirmed on NKE, AAPL, JPM and XOM only; other 10-K layouts are untested.
-- `config/sector_etf.json`: SIC range table awaiting Karan's review (A25).
 - `deals.py`: header layout confirmed on JPM and XOM filings; predecessor links: XOM only.
 - `common.fetch_prices`: yfinance thread safety; Yahoo calls are serialised behind one lock.
 - `engine/confidence.py`: rules where CONTEXT §7 is silent follow v1 (A13).
 - `engine/adapters.py`: Claude Code JSON field names (and whether a usage-limit error says "rate limit") until a
   live call; Gemini through the OpenAI-compatible endpoint; newer OpenAI models may want `max_completion_tokens`
   instead of `max_tokens`; Anthropic `/models` is read as one page of 100 (no paging).
+- `engine/controller.py` and `engine/prompts.py`: never run against a real model. Every gate test uses the scripted
+  adapter; whether real models follow the JSON reply formats (and how often a repair is needed) is unmeasured.
+  CONTEXT §16 asks for p50/p95 from 15 real runs per adapter.
+- `connectors.FETCH_BUDGET_S` = 20 s: proposed from one day of timings; GDELT was rate-limiting throughout.
 - Live-checked so far: precedent, deals and filings on NKE only. fund, tech, news and move have not been run live in
   the engine; the opt-in live check is `scripts/smoke_live.sh`.
 
 ## What the next session does first
 
-1. Read `CLAUDE.md`, this file, then `docs/BUILD_PLAN.md` § B5.
-2. Run `python -m pytest -q` and confirm **886 passed** before changing anything.
-3. Start B5 (controller) once Karan says go. Still pending from him: review of the SIC range table.
-4. Worth doing when a key or sign-in is at hand: one live `doji connect` without `--offline`, and one live Claude
-   Code call, to confirm the JSON field names (UNVERIFIED).
+1. Read `CLAUDE.md`, this file, then `docs/BUILD_PLAN.md` § B6.
+2. Run `python -m pytest -q` and confirm **942 passed** before changing anything. One B3 test,
+   `test_sec_requests_stay_under_ten_per_second_across_threads`, can fail when the machine is busy (its smallest-gap
+   check measures thread wake-up, not the pacer; the 10-per-second check itself always held): run it again alone.
+3. Wait for Karan on A30–A32 and the 20 s budget, then start B6 once he says go.
+4. Worth doing when a key or sign-in is at hand, and only with Karan's OK (it spends his usage): one live
+   `doji run NKE --adapter claude-code --model sonnet`, to see whether a real model follows the reply formats, and
+   one live `doji connect` without `--offline`.
 5. Report the test count at each gate, stop for Karan's go-ahead, and ask before every push after the
    key/token/email/path scan.

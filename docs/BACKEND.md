@@ -43,9 +43,22 @@ confirm, marked **UNVERIFIED** here and in the code comments.
 - Claude Code stdout that is valid JSON but not an object raised AttributeError; now provider_unavailable.
 - `redact()` also strips env values named `*_PASSWORD` (DOJI_SMTP_PASSWORD).
 
-| `config/sector_etf.json` | SIC range table drafted by Claude (A25), awaiting Karan's review | B4 |
 | `deals.py` | 13D/13G header layout (SUBJECT-COMPANY / FILED-BY) confirmed on JPM and XOM filings only | B4 |
 | `config/cik_predecessors.json` | One link (XOM). Other successor issuers fail as "history under predecessor issuer" until a sourced link is added | B4 |
+
+| `engine/controller.py`, `engine/prompts.py` | Never run against a real model: the gate uses the scripted adapter. Whether real models follow the JSON reply formats, and how often they need a repair, is unmeasured | B5 |
+| `connectors.FETCH_BUDGET_S` | 20 s, proposed from one day of live timings (16 Dec) while GDELT answered 429 throughout | B5 |
+| `engine/controller.py` | Cross-check "near" = 3 calendar days; lanes; advice-worded claims withheld (DECISIONS A32, ASSUMED) | B5 |
+
+## B5 controller (16 Dec 2026)
+
+- `engine/controller.py`: state machine, budget 8 + 5 + 1, human pool of 3, parallel round 1 and round-2 answers,
+  repairs from a shared pool in a fixed order, cross-checks, redirects, commands, rate-limit pause, stale rule (A30),
+  verdict, journal (`verdicts` table), resume from the log, byte-identical replay. Model replies are recorded,
+  redacted, in `evidence/<run>/calls.jsonl` before their `model_call` event; `evidence/<run>/fetch.json` holds move's
+  session window for cross-checks.
+- `connectors.fetch_within` and the ledger seal (`common.ledger_tap` / `seal_tap`): the fetch budget (A31).
+- `doji run TICKER --adapter ID --model NAME`, `--resume RUN`, `--replay RUN`.
 
 ## Decisions A25–A29 confirmed live (XOM, JPM, 15 Dec 2026)
 
@@ -58,6 +71,8 @@ confirm, marked **UNVERIFIED** here and in the code comments.
 
 | What | Result | Where |
 |---|---|---|
+| Connector timings, 7 in parallel, AAPL JPM NKE MSFT XOM | warm ≤ 3.4 s per connector; cold ≤ 6.1 s except JPM precedent 23.9 s and deals 45.3 s; GDELT 429 on every news call (12–15 s) | scratch run, 16 Dec, not committed |
+| Controller, scripted model, 20 offline runs | first event p50 0.7 ms, p95 1.4 ms; engine time per step p95 ≤ 21.5 ms (fetch, fake connectors), round 1 10.0 ms | scratch run, 16 Dec |
 | SEC pacing, 30 requests from 6 threads | worst 1-second window 7 requests, smallest gap 150 ms | `tests/test_connectors.py` |
 | Live NKE run: precedent, deals, filings | 3 SEC requests (later calls served from cache), worst 1-second window 2; precedent 1.8 s, filings 0.4 s | scratch run, not committed |
 | Live XOM / JPM re-check after A25–A27 | 180 SEC requests (165 headers), worst 1-second window 6; JPM deals 95 s first run; XOM precedent 5.5 s | scratch run, not committed |

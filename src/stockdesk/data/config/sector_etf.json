@@ -1,6 +1,6 @@
 {
  "_note": "DECISIONS A25. Per-ticker overrides first, then the company's SEC SIC code through sic_ranges (Select Sector SPDR ETFs). An unmapped ticker fails closed as 'no sector benchmark', never SPY. SIC codes 9995 and 9999 (non-operating, unclassified) are left out on purpose.",
- "_review": "Ranges written by Claude (DOJI build) on 15 Dec 2026 from the SIC manual's major groups; the method is Karan's decision (A25), the table awaits his review. Overrides GOOGL, GOOG and META were added because their SIC (7370) would give XLK, not XLC.",
+ "_review": "Ranges written by Claude (DOJI build) on 15 Dec 2026 from the SIC manual's major groups; approved by Karan on 16 Dec 2026, with the GOOGL, GOOG and META overrides (their SIC 7370 would give XLK, not XLC).",
  "overrides": {
   "NKE": "XLY",
   "AAPL": "XLK",
