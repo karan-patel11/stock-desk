@@ -48,7 +48,7 @@ WRITERS: dict[str, tuple[str, ...]] = {
     "interjection": ("user",), "paused": ("controller",), "resumed": ("controller",), "cap_hit": ("controller",),
     "verdict": ("chief",), "run_failed": ("controller",), "run_finished": ("controller",),
 }
-# Required payload keys per type. Extra keys are allowed (they are additive for the page).
+# Required payload keys per type. With OPTIONAL these are the only keys a payload may carry (DECISIONS A17).
 REQUIRED: dict[str, tuple[str, ...]] = {
     "run_started": ("ticker", "goal", "caps"),
     "fetch_done": ("connector", "status", "entries"),
@@ -65,6 +65,34 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "run_failed": ("error",),
     "run_finished": ("calls", "tokens_in", "tokens_out", "cost_usd"),
 }
+OPTIONAL: dict[str, tuple[str, ...]] = {
+    "run_started": ("as_of", "adapter", "model"),
+    "fetch_done": ("detail",),
+    "model_call": ("tokens_in", "tokens_out"),
+    "report": ("claims",),
+    "verification": ("crosschecks", "unsupported_shift"),
+    "question": (),
+    "answer": ("corrects", "redirect", "stance"),
+    "interjection": ("target", "command", "routed_to", "note", "user_evidence"),
+    "paused": ("retry_after_s",),
+    "resumed": ("retry_after_s",),
+    "cap_hit": (),
+    "verdict": ("not_enough_evidence",),
+    "run_failed": ("detail",),
+    "run_finished": ("ms_total", "ms_by_step"),
+}
+ANY_PAYLOAD = ("ms",)   # optional on every type
+# The keys nested objects may carry (EVENTS.md lists them; nothing else is accepted).
+ENTRY_KEYS = ("id", "fact", "value", "unit", "period", "source", "source_tier", "locator", "url", "derived_from",
+              "available_at")
+CLAIM_KEYS = ("type", "text", "value", "unit", "family", "period", "cite")
+RESULT_KEYS = ("cite", "claim", "status", "reason", "code")
+CROSSCHECK_KEYS = ("news_cite", "filing", "move", "note")
+MOVE_KEYS = ("z", "label")
+HORIZON_KEYS = ("direction", "confidence", "why")
+FLIP_KEYS = ("kind", "text", "ref")
+CITATION_KEYS = ("verified", "total", "corrected")
+ADVICE_SCAN_KEYS = ("checked", "matches")
 GOALS = ("short", "medium", "long", "all")
 HORIZONS = ("short", "medium", "long")
 CAP_KEYS = ("calls", "core", "repair", "verdict_retry", "rounds", "human")
@@ -257,6 +285,17 @@ def _eids(value: Any, where: str, *, exactly: int | None = None) -> None:
         raise _bad(f"{where} must hold exactly {exactly} distinct evidence IDs")
 
 
+def _keys(value: dict[str, Any], allowed: tuple[str, ...], where: str) -> None:
+    extra = sorted(set(value) - set(allowed))
+    if extra:
+        raise _bad(f"{where} has keys outside the contract: {', '.join(extra)} (allowed: {', '.join(allowed)})")
+
+
+def fetch_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """An evidence entry projected onto the keys fetch_done allows (drops run, tool, retrieved_at)."""
+    return {key: entry[key] for key in ENTRY_KEYS if key in entry}
+
+
 def _stance(value: Any, actor: str, where: str) -> None:
     allowed = NEWS_STANCES if actor == "news" else ANALYST_STANCES
     if not isinstance(value, dict) or set(value) != set(HORIZONS):
@@ -288,6 +327,7 @@ def _check_payload(type_: str, actor: str, p: dict[str, Any]) -> None:
         _text(p, "connector", w)
         _one_of(p, "status", FETCH_STATUS, w)
         for i, entry in enumerate(_objects(p["entries"], f"{w}.entries")):
+            _keys(entry, ENTRY_KEYS, f"{w}.entries[{i}]")
             if not isinstance(entry.get("id"), str) or not _EID.match(entry["id"]):
                 raise _bad(f"{w}.entries[{i}].id must be an evidence ID")
             _text(entry, "fact", f"{w}.entries[{i}]")
@@ -309,11 +349,14 @@ def _check_payload(type_: str, actor: str, p: dict[str, Any]) -> None:
         if "claims" in p:
             from . import trust   # the claim schema lives with the verifier
             trust.validate_claims(p["claims"])
+            for i, claim in enumerate(p["claims"]):
+                _keys(claim, CLAIM_KEYS, f"{w}.claims[{i}]")
     elif type_ == "verification":
         _one_of(p, "role", ROLES, w)
         _one_of(p, "round", ROUNDS, w)
         from .trust import FAILURE_REASONS   # the failure codes live with the verifier
         for i, r in enumerate(_objects(p["results"], f"{w}.results")):
+            _keys(r, RESULT_KEYS, f"{w}.results[{i}]")
             _one_of(r, "status", RESULT_STATUS, f"{w}.results[{i}]")
             if not isinstance(r.get("cite", ""), str) or not isinstance(r.get("reason", ""), str):
                 raise _bad(f"{w}.results[{i}]: cite and reason must be strings")
@@ -324,6 +367,9 @@ def _check_payload(type_: str, actor: str, p: dict[str, Any]) -> None:
                                f"({', '.join(FAILURE_REASONS)}), and code must match it")
         if "crosschecks" in p:
             for i, c in enumerate(_objects(p["crosschecks"], f"{w}.crosschecks")):
+                _keys(c, CROSSCHECK_KEYS, f"{w}.crosschecks[{i}]")
+                if isinstance(c.get("move"), dict):
+                    _keys(c["move"], MOVE_KEYS, f"{w}.crosschecks[{i}].move")
                 _one_of(c, "filing", FILING_CHECK, f"{w}.crosschecks[{i}]")
         if "unsupported_shift" in p and not isinstance(p["unsupported_shift"], bool):
             raise _bad(f"{w}.unsupported_shift must be true or false")
@@ -343,6 +389,7 @@ def _check_payload(type_: str, actor: str, p: dict[str, Any]) -> None:
         _one_of(p, "kind", INTERJECTION_KINDS, w)
         _text(p, "text", w)
         _one_of(p, "target", ROLES, w, optional=True)
+        _one_of(p, "routed_to", ROLES, w, optional=True)
         _one_of(p, "command", COMMANDS, w, optional=(p.get("kind") != "command"))
         if "note" in p and not isinstance(p["note"], bool):
             raise _bad(f"{w}.note must be true or false")
@@ -390,6 +437,7 @@ def _check_verdict(p: dict[str, Any]) -> None:
         item = horizons[h]
         if not isinstance(item, dict):
             raise _bad(f"{w}.horizons.{h} must be an object")
+        _keys(item, HORIZON_KEYS, f"{w}.horizons.{h}")
         _one_of(item, "direction", DIRECTIONS, f"{w}.horizons.{h}")
         _text(item, "why", f"{w}.horizons.{h}")
         confidence = item.get("confidence")
@@ -401,12 +449,15 @@ def _check_verdict(p: dict[str, Any]) -> None:
         prose.append(item["why"])
     _eids(p["proofs"], f"{w}.proofs", exactly=3)
     for i, flip in enumerate(_objects(p["flips"], f"{w}.flips")):
+        _keys(flip, FLIP_KEYS, f"{w}.flips[{i}]")
         _one_of(flip, "kind", FLIP_KINDS, f"{w}.flips[{i}]")
         _text(flip, "text", f"{w}.flips[{i}]")
         prose.append(flip["text"])
     if not isinstance(p["disagreement"], str):
         raise _bad(f"{w}.disagreement must be a string")
     c = p["citations"]
+    if isinstance(c, dict):
+        _keys(c, CITATION_KEYS, f"{w}.citations")
     if (not isinstance(c, dict) or not all(_count(c.get(k)) for k in ("verified", "total", "corrected"))
             or c["verified"] > c["total"]):
         raise _bad(f"{w}.citations must be {{verified, total, corrected}} counts with verified <= total")
@@ -418,6 +469,7 @@ def _check_verdict(p: dict[str, Any]) -> None:
     if (not isinstance(scan, dict) or not isinstance(scan.get("checked"), bool)
             or not isinstance(scan.get("matches"), list)):
         raise _bad(f"{w}.advice_scan must be {{checked: bool, matches: []}}")
+    _keys(scan, ADVICE_SCAN_KEYS, f"{w}.advice_scan")
     if not scan["checked"] or scan["matches"]:
         raise _bad(f"{w}.advice_scan must be checked with no matches")
     advice = verify.advice_matches("\n".join(prose))
@@ -449,6 +501,7 @@ def validate(type_: str, actor: str, payload: dict[str, Any]) -> str:
     missing = [key for key in REQUIRED[type_] if key not in payload]
     if missing:
         raise _bad(f"{type_} payload is missing {', '.join(missing)}")
+    _keys(payload, REQUIRED[type_] + OPTIONAL[type_] + ANY_PAYLOAD, f"{type_} payload")
     _check_strings(payload, type_)
     _check_payload(type_, actor, payload)
     if len(encode(payload).encode("utf-8")) > MAX_PAYLOAD:

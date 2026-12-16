@@ -102,10 +102,48 @@ def test_sentiment_is_an_alias_of_news():
     bad("report", "fundamental", payload, "stance.medium")   # news vocabulary is news-only
 
 
-def test_extra_keys_and_ms_are_allowed():
-    payload = dict(VALID["report"][1], ms=812, some_future_field={"x": 1})
-    assert events.validate("report", "fundamental", payload) == "fundamental"
+def test_ms_is_allowed_everywhere_and_checked():
+    assert events.validate("report", "fundamental", dict(VALID["report"][1], ms=812)) == "fundamental"
     bad("report", "fundamental", dict(VALID["report"][1], ms=-1), "ms must be")
+
+
+@pytest.mark.parametrize("type_", sorted(events.TYPES))
+def test_unlisted_top_level_keys_are_refused(type_):
+    """DECISIONS A17: only the keys EVENTS.md lists, required plus optional."""
+    actor, payload = VALID[type_]
+    bad(type_, actor, dict(payload, some_future_field=1), "outside the contract: some_future_field")
+
+
+def test_every_listed_optional_key_is_accepted():
+    for type_, keys in events.OPTIONAL.items():
+        assert set(events.REQUIRED[type_]).isdisjoint(keys)
+    events.validate("run_started", "controller", dict(VALID["run_started"][1], as_of="2026-12-15", adapter="a",
+                                                      model="m"))
+    events.validate("interjection", "user", dict(VALID["interjection"][1], routed_to="technical", note=True))
+
+
+@pytest.mark.parametrize("type_, nested, message", [
+    ("fetch_done", lambda p: p["entries"][0].update(tool="fund.py"), "entries[0] has keys outside"),
+    ("verification", lambda p: p["results"][0].update(score=1), "results[0] has keys outside"),
+    ("verdict", lambda p: p["horizons"]["short"].update(score=1), "horizons.short has keys outside"),
+    ("verdict", lambda p: p["flips"][0].update(weight=1), "flips[0] has keys outside"),
+    ("verdict", lambda p: p["citations"].update(rate=1.0), "citations has keys outside"),
+    ("verdict", lambda p: p["advice_scan"].update(model="x"), "advice_scan has keys outside"),
+])
+def test_unlisted_nested_keys_are_refused(type_, nested, message):
+    actor, payload = VALID[type_]
+    payload = json.loads(json.dumps(payload))
+    nested(payload)
+    bad(type_, actor, payload, message)
+
+
+def test_fetch_entry_projects_a_ledger_entry_onto_the_contract(run_id):
+    from stockdesk import common
+    entry = common.write_evidence(run_id, tool="fund.py", fact="Revenue", value=1.0, unit="USD", period="2025-08-31",
+                                  source="SEC", url="", locator="x", source_tier="T1")
+    projected = events.fetch_entry(entry)
+    assert set(projected) == set(events.ENTRY_KEYS)
+    events.validate("fetch_done", "controller", {"connector": "fund", "status": "ok", "entries": [projected]})
 
 
 @pytest.mark.parametrize("type_, change, message", [
@@ -202,7 +240,7 @@ def test_size_limits_count_characters_and_utf8_bytes():
 
 def test_nan_is_refused():
     bad("cap_hit", "controller", {"cap": "tokens", "value": float("nan")}, "value")
-    bad("report", "fundamental", dict(VALID["report"][1], extra=float("nan")), "payload")
+    bad("report", "fundamental", dict(VALID["report"][1], ms=float("nan")), "ms")
 
 
 # ---------------- ordering and closed runs ----------------
@@ -256,7 +294,7 @@ def test_closed_run_refuses_more_events(log, terminal):
 def test_returned_event_equals_the_stored_event(log):
     run = started(log)
     returned = log.append(run, "report", "sentiment", {"text": "Café [E1]", "stance": {
-        "short": "neutral", "medium": "neutral", "long": "neutral"}, "n": 1.50})
+        "short": "neutral", "medium": "neutral", "long": "neutral"}, "ms": 1.50})
     assert returned == log.events(run)[-1] and returned["actor"] == "news"
 
 
@@ -298,7 +336,8 @@ WRITER = textwrap.dedent("""
     run, count = sys.argv[2], int(sys.argv[3])
     i = 0
     while count < 0 or i < count:
-        log.append(run, "paused", "controller", {"reason": "user", "writer": sys.argv[4], "i": i, "t": time.time()})
+        # the writer's name, its counter and the send time ride in the text: payloads carry only listed keys
+        log.append(run, "interjection", "user", {"kind": "question", "text": f"{sys.argv[4]} {i} {time.time()!r}"})
         i += 1
         if len(sys.argv) > 5:
             time.sleep(float(sys.argv[5]))
@@ -320,7 +359,7 @@ def test_concurrent_processes_never_collide(log):
     got = log.events(run)
     assert [e["seq"] for e in got] == list(range(1, 242))
     for name in ("p0", "p1", "p2", "p3"):   # each writer's own order is kept
-        mine = [e["payload"]["i"] for e in got if e["payload"].get("writer") == name]
+        mine = [int(e["payload"]["text"].split()[1]) for e in got[1:] if e["payload"]["text"].split()[0] == name]
         assert mine == list(range(60))
 
 
@@ -405,7 +444,7 @@ def test_follow_misses_nothing_and_streams_under_50ms(log):
     n = 300
     for i in range(n):
         t0 = time.perf_counter()
-        e = log.append(run, "paused", "controller", {"reason": "user", "i": i})
+        e = log.append(run, "paused", "controller", {"reason": "user", "ms": i})
         sent[e["seq"]] = t0
         if i % 3 == 0:
             time.sleep(0.002)   # some events arrive while the reader is waiting, some in bursts
@@ -445,7 +484,7 @@ def test_follow_sees_another_process_within_a_poll(log):
     def reader():
         for event in log.follow(run, after=1, idle_timeout=10):
             if event is not None:
-                received.append((event["payload"]["t"], time.time()))
+                received.append((float(event["payload"]["text"].split()[2]), time.time()))
             if len(received) == 40:
                 break
         thread_done.set()

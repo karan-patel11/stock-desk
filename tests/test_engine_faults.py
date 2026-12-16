@@ -101,6 +101,13 @@ def late_copy(run, eid):
                                  retrieved_at=AFTER)["id"]
 
 
+def unrated_copy(run, eid):
+    entry = common.read_evidence(run, eid)
+    return common.write_evidence(run, tool="news.py", fact=entry["fact"], value=entry["value"], unit=entry["unit"],
+                                 period=entry["period"], source="an unrated publisher", url="", locator="loc",
+                                 source_tier="unrated", retrieved_at=BEFORE)["id"]
+
+
 def user_copy(run, eid):
     entry = common.read_evidence(run, eid)
     return common.write_evidence(run, tool="user", fact=entry["fact"], value=entry["value"], unit=entry["unit"],
@@ -132,6 +139,7 @@ def fact_faults(run, ids, claim):
         ("missing_id", dict(claim, cite="E9999"), "missing_id"),
         ("look_ahead", dict(claim, cite=late_copy(run, eid)), "missing_id"),
         ("user_supplied", dict(claim, cite=user_copy(run, eid)), "wrong_fact"),
+        ("unrated", dict(claim, cite=unrated_copy(run, eid)), "wrong_fact"),
         ("uncited", dict(claim, text=claim["text"] + ", up 3.3% on the year"), "uncited"),
         ("advice", dict(claim, text=claim["text"] + ". A strong buy."), "advice"),
     ]
@@ -177,7 +185,7 @@ def test_every_injected_fault_is_detected(desk, capsys):
     total = sum(t for _, t in tally.values())
     assert not misses, misses
     assert clean_alarms == 0
-    assert total >= 120
+    assert total >= 130
 
 
 @pytest.mark.parametrize("fault", ["missing", "late", "user_supplied"])

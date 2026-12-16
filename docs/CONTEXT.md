@@ -59,7 +59,7 @@ Both screens render **only** from the backend: run events (Roundtable) and Desk 
 | **Remy** | `news` | News and events (replaces "sentiment"; D1) | Seated |
 | **Jev** | `controller` (verification events) | **Code only.** Verifier: checks every number, scans for advice wording, stamps PASS/FAIL | Machine auditor: visor tick/cross, clipboard, stamp |
 
-Crew art is Karan's own (made with Gemini), stored in a local folder on the owner's Mac (outside the repo).
+Crew art is Karan's own (made with ChatGPT; the PNGs carry its C2PA content credentials), stored in a local folder on the owner's Mac (outside the repo).
 
 **Lane rules (DECIDED 14 Dec):**
 - Each analyst sees only its own evidence in round 1.

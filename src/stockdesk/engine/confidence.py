@@ -18,7 +18,7 @@ Where section 7 is silent, v1 (stockdesk/confidence.py) is kept, marked ASSUMED 
   - long is at most medium.
   - news with no data (a failed call) is treated like thin coverage: KEEP.
   - a non-primary analyst's stance has no effect on that horizon.
-  - citations on user_supplied entries are left out (a user's number never raises or lowers confidence).
+  - citations on user_supplied, excluded and unrated entries are left out (A16): they never move confidence.
   - a primary split (two primaries with data disagree) has no consensus, so any chief direction is "differs": low.
 """
 from __future__ import annotations
@@ -27,6 +27,7 @@ from typing import Any
 
 from .. import common
 from .. import confidence as v1
+from . import trust
 
 LEVELS = ("low", "medium", "high")
 HORIZONS = ("short", "medium", "long")
@@ -42,12 +43,13 @@ _OPPOSES = {"bullish": "negative", "bearish": "positive"}
 
 
 def citations_for_confidence(run: str) -> dict[str, Any]:
-    """common.citation_summary without user_supplied entries."""
+    """common.citation_summary over entries that can back a fact (DECISIONS A16): user_supplied, excluded and
+    unrated entries neither raise nor lower confidence."""
     latest = {i: r for i, r in common.latest_verifications(run).items() if i != common.ADVICE_ID}
     counted = []
     for eid, record in sorted(latest.items(), key=lambda kv: int(kv[0][1:])):
         entry = common.read_evidence(run, eid) or {}
-        if entry.get("source_tier") == "user_supplied" or record["result"] == "WITHDRAWN":
+        if trust.fact_support(entry) or record["result"] == "WITHDRAWN":
             continue
         counted.append((eid, record["result"]))
     uncorrected = [eid for eid, result in counted if result == "FAIL"]

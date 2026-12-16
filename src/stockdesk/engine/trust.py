@@ -150,6 +150,22 @@ CLAIM_TYPES = ("fact", "event", "analysis")
 FAILURE_REASONS = ("off_small", "off_large", "unit_swap", "wrong_fact", "wrong_period", "missing_id", "uncited",
                    "advice")
 NEVER_SUPPORT = ("user_supplied", "excluded")   # discussable, never support for a fact, an event or a proof
+EVENT_ONLY = ("unrated",)   # DECISIONS A16: may back an event claim, never a fact, a proof or confidence
+
+
+def tier_of(entry: dict[str, Any]) -> str:
+    """An entry's tier; an entry without one (a ledger older than tiers) counts as unrated."""
+    return entry.get("source_tier") or "unrated"
+
+
+def fact_support(entry: dict[str, Any]) -> str | None:
+    """Why the entry cannot back a fact claim or a proof, or None when it can (tiers T1-T4, company_statement)."""
+    tier = tier_of(entry)
+    if tier in NEVER_SUPPORT:
+        return f"source tier {tier} can never support a claim"
+    if tier in EVENT_ONLY:
+        return f"unrated source: {entry.get('id')} ({entry.get('tool') or 'unknown tool'}) can back an event claim only"
+    return None
 OFF_SMALL_MAX = 0.10      # a wrong value within 10% of the stored one is off_small, beyond it off_large
 MAX_CLAIMS = 40
 _SCALE_SWAPS = (1e-6, 1e-3, 1e-2, 1e2, 1e3, 1e6)   # 12.4B <-> 12.4M, 8.1% <-> 8.1, ...
@@ -294,9 +310,8 @@ def check_claim(run: str, claim: dict[str, Any], cache: dict[str, Any] | None = 
                 results.append(_fail(eid, "", "missing_id", "no such evidence ID in this run"))
             elif late(found, as_of):
                 results.append(_fail(eid, "", "missing_id", late(found, as_of)))
-            elif claim["type"] == "event" and found.get("source_tier") in NEVER_SUPPORT:
-                results.append(_fail(eid, "", "wrong_fact",
-                                     f"source tier {found['source_tier']} can never support a claim"))
+            elif claim["type"] == "event" and tier_of(found) in NEVER_SUPPORT:
+                results.append(_fail(eid, "", "wrong_fact", f"source tier {tier_of(found)} can never support a claim"))
         if claim["type"] == "analysis":
             # Event text is not scanned: 8-K item numbers ("2.02") read as figures. Its exact-quote check is B3.
             for figure in _figures(claim["text"]):
@@ -309,9 +324,8 @@ def check_claim(run: str, claim: dict[str, Any], cache: dict[str, Any] | None = 
         return results + [_fail(eid, value, "missing_id", "no such evidence ID in this run")]
     if late(found, as_of):
         return results + [_fail(eid, value, "missing_id", late(found, as_of))]
-    if found.get("source_tier") in NEVER_SUPPORT:
-        return results + [_fail(eid, value, "wrong_fact",
-                                f"source tier {found['source_tier']} can never support a claim")]
+    if fact_support(found):
+        return results + [_fail(eid, value, "wrong_fact", fact_support(found))]
     try:
         quantity = verify.parse_quantity(value)
     except ToolError:
@@ -467,6 +481,10 @@ def _prose_results(run: str, text: str, as_of: str) -> tuple[list[dict[str, Any]
         entry = common.read_evidence(run, eid)
         if entry is not None and late(entry, as_of):
             binding.append(_fail(eid, "", "missing_id", late(entry, as_of)))
+    for item in [r for r in results if r["status"] == "PASS" and r["claim"]]:
+        entry = common.read_evidence(run, item["cite"]) or {}
+        if fact_support(entry) and not any(b["cite"] == item["cite"] and b["claim"] == item["claim"] for b in binding):
+            binding.append(_fail(item["cite"], item["claim"], "wrong_fact", fact_support(entry)))
     for item in binding:
         results = [r for r in results if not (r["status"] == "PASS" and r["cite"] == item["cite"]
                                               and (r["claim"] == item["claim"] or item["code"] == "missing_id"))]
@@ -637,8 +655,8 @@ def parse_verdict(run: str, text: str, as_of: str | None = None) -> dict[str, An
     latest = common.latest_verifications(run)
     for pid in proofs:
         entry = common.read_evidence(run, pid) or {}
-        if entry.get("source_tier") in NEVER_SUPPORT:
-            raise ToolError("bad_output", f"{pid} is {entry.get('source_tier')} and can never be a proof")
+        if fact_support(entry):
+            raise ToolError("bad_output", f"{pid} cannot be a proof: {fact_support(entry)}")
         if latest.get(pid, {}).get("result") != "PASS":
             raise ToolError("bad_output", f"{pid} is not a PASS-verified citation in this run")
     raw_flips = obj.get("flips")

@@ -191,3 +191,49 @@ def test_unsupported_shift():
     assert not trust.unsupported_shift(r1, moved, ["E1"], ["E1", "E7"])     # changed on new evidence
     assert not trust.unsupported_shift(r1, dict(r1), ["E1"], [])             # no change
     assert not trust.unsupported_shift(r1, None, ["E1"], [])                 # no round-2 stance
+
+
+# ---------------- unrated sources (DECISIONS A16) ----------------
+
+def _write(run, tier, value=12_400_000_000, unit="USD", fact="Revenue, NKE quarterly", tool="news.py"):
+    return common.write_evidence(run, tool=tool, fact=fact, value=value, unit=unit, period="2025-06-01/2025-08-31",
+                                 source="x", url="", locator="x", source_tier=tier)["id"]
+
+
+def test_unrated_backs_events_only(run_id):
+    eid = _write(run_id, "unrated")
+    fact = trust.validate_claims([{"type": "fact", "text": "Revenue 12.40B", "value": "12.40B", "unit": "USD",
+                                   "family": "revenue", "period": "2025-06-01/2025-08-31", "cite": eid}])[0]
+    [result] = trust.check_claim(run_id, fact)
+    assert result["status"] == "FAIL" and result["code"] == "wrong_fact"
+    assert result["reason"].startswith("wrong_fact: unrated source")
+    event = trust.validate_claims([{"type": "event", "text": "Nike reported results", "cite": eid}])[0]
+    assert [r for r in trust.check_claim(run_id, event) if r["status"] == "FAIL"] == []
+
+
+def test_unrated_figure_in_prose_fails_with_the_reason(run_id):
+    eid = _write(run_id, "unrated")
+    out = trust.check_report(run_id, f"Revenue was 12.40B [{eid}].")
+    assert out["result"] == "FAIL"
+    assert [r["reason"].split(":")[0:2] for r in out["failures"]] == [["wrong_fact", " unrated source"]]
+    t1 = _write(run_id, "T1")
+    assert trust.check_report(run_id, f"Revenue was 12.40B [{t1}].")["result"] == "PASS"
+
+
+def test_unrated_is_never_a_proof(run_id):
+    ids = [_write(run_id, "T1"), _write(run_id, "T1"), _write(run_id, "unrated")]
+    for eid in ids:
+        common.append_verification(run_id, eid, "12.40B", "PASS", "ok")
+    verdict = {"horizons": {h: {"direction": "neutral", "why": "Mixed"} for h in conf.HORIZONS}, "proofs": ids,
+               "flips": [{"kind": "narrative", "text": "Guidance changes"}], "disagreement": ""}
+    with pytest.raises(ToolError, match="unrated source"):
+        trust.parse_verdict(run_id, json.dumps(verdict))
+
+
+def test_unrated_and_untiered_entries_never_move_confidence(run_id):
+    t1, unrated = _write(run_id, "T1"), _write(run_id, "unrated")
+    common.append_verification(run_id, t1, "12.40B", "PASS", "ok")
+    common.append_verification(run_id, unrated, "9.9B", "FAIL", "wrong_fact: test")
+    assert conf.citations_for_confidence(run_id) == {"checked": 1, "uncorrected": [], "all_pass": True}
+    assert trust.fact_support({"id": "E1"}).startswith("unrated source")   # a ledger older than tiers
+    assert trust.fact_support({"id": "E1", "source_tier": "company_statement"}) is None
