@@ -36,7 +36,7 @@ except ImportError:  # pragma: no cover - Windows: pacing falls back to this pro
 ERROR_CODES = ("no_data", "source_unavailable", "bad_input", "rate_limited", "bad_output")
 EVIDENCE_FIELDS = (
     "id", "run", "tool", "fact", "value", "unit", "period",
-    "derived_from", "source", "source_tier", "url", "locator", "retrieved_at",
+    "derived_from", "source", "source_tier", "url", "locator", "retrieved_at", "available_at",
 )
 # Source tiers, strongest first. T1 = regulatory filings (SEC), T2 = market data (yfinance), T3/T4 = news
 # outlets (see config/source_tiers.json). The rest are weaker than any T tier and never count as support.
@@ -44,6 +44,7 @@ EVIDENCE_FIELDS = (
 SOURCE_TIERS = ("T1", "T2", "T3", "T4", "company_statement", "unrated", "user_supplied", "excluded")
 _TIER_RANK = {tier: rank for rank, tier in enumerate(SOURCE_TIERS)}
 RUN_RE = re.compile(r"^r-\d{8}-\d{2,}$")
+UTC_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 EVIDENCE_ID_RE = re.compile(r"^E(\d+)$")
 TICKER_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -334,8 +335,14 @@ def write_evidence(
     derived_from: Iterable[str] | None = None,
     retrieved_at: str | None = None,
     source_tier: str | None = None,
+    available_at: str | None = None,
 ) -> dict[str, Any]:
     """Write one entry with the next free sequential ID.
+
+    available_at (UTC, YYYY-MM-DDTHH:MM:SSZ) is when the fact first reached the market: an SEC acceptance time, a
+    bar's close. Without one it is retrieved_at, the moment this code knew it, which is never too early. A derived
+    entry is available no earlier than its latest input. The look-ahead guard (engine/trust.py) rejects entries
+    available after a run's as-of time.
 
     source_tier is required for a primary entry. A derived entry (derived_from given) always takes the
     WEAKEST tier among its inputs, whatever the caller passes, so a derived figure never looks stronger
@@ -348,6 +355,10 @@ def write_evidence(
     if not run_dir.is_dir():
         raise ToolError("bad_input", f"run {run} not found under evidence/")
     value = plain(value)
+    retrieved_at = retrieved_at or utc_iso()
+    available_at = available_at or retrieved_at
+    if not UTC_TS_RE.match(available_at):
+        raise ToolError("bad_input", f"available_at must look like 2026-12-15T21:05:00Z, got {available_at!r}")
     parents = list(derived_from or [])
     if parents:
         tiers = []
@@ -356,6 +367,8 @@ def write_evidence(
             if parent_entry is None:
                 raise ToolError("bad_input", f"derived_from {parent} not found in run {run}")
             tiers.append(parent_entry.get("source_tier") or "unrated")
+            parent_at = parent_entry.get("available_at") or parent_entry.get("retrieved_at") or available_at
+            available_at = max(available_at, parent_at)
         source_tier = weakest_tier(tiers)
     elif source_tier not in _TIER_RANK:
         raise ToolError("bad_input", f"source_tier must be one of {', '.join(SOURCE_TIERS)}, got {source_tier!r}")
@@ -375,7 +388,8 @@ def write_evidence(
             "source_tier": source_tier,
             "url": url,
             "locator": locator,
-            "retrieved_at": retrieved_at or utc_iso(),
+            "retrieved_at": retrieved_at,
+            "available_at": available_at,
         }
         payload = json.dumps(entry, indent=2) + "\n"
         fd, tmp = tempfile.mkstemp(dir=run_dir, prefix=".tmp-E", suffix=".json")

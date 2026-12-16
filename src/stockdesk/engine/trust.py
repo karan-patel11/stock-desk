@@ -149,9 +149,37 @@ CLAIM_TYPES = ("fact", "event", "analysis")
 # Typed failure reasons (CONTEXT section 6). Every FAIL result's reason starts with one of these, then ": detail".
 FAILURE_REASONS = ("off_small", "off_large", "unit_swap", "wrong_fact", "wrong_period", "missing_id", "uncited",
                    "advice")
+NEVER_SUPPORT = ("user_supplied", "excluded")   # discussable, never support for a fact, an event or a proof
 OFF_SMALL_MAX = 0.10      # a wrong value within 10% of the stored one is off_small, beyond it off_large
 MAX_CLAIMS = 40
 _SCALE_SWAPS = (1e-6, 1e-3, 1e-2, 1e2, 1e3, 1e6)   # 12.4B <-> 12.4M, 8.1% <-> 8.1, ...
+
+
+def available_at(entry: dict[str, Any]) -> str | None:
+    """When the fact reached the market; entries written before B2 fall back to retrieved_at."""
+    return entry.get("available_at") or entry.get("retrieved_at")
+
+
+def late(entry: dict[str, Any], as_of: str) -> str | None:
+    """The look-ahead guard (CONTEXT section 6): a reason when the entry was not available at as_of, else None.
+    An entry with no time at all fails closed."""
+    at = available_at(entry)
+    if not at:
+        return f"{entry.get('id')} has no available_at; cannot show it was known by {as_of}"
+    if at > as_of:
+        return f"{entry.get('id')} became available at {at}, after the run's as-of time {as_of}"
+    return None
+
+
+def usable(run: str, ids: list[str], as_of: str | None = None) -> list[str]:
+    """The bundler's filter: the IDs that exist and were available at as_of (default: now)."""
+    as_of = as_of or common.utc_iso()
+    out = []
+    for eid in ids:
+        entry = common.read_evidence(run, eid)
+        if entry is not None and late(entry, as_of) is None:
+            out.append(eid)
+    return out
 
 
 def _cites(raw: Any, where: str) -> list[str]:
@@ -244,9 +272,12 @@ def _figures(text: str) -> list[str]:
 
 
 def check_claim(run: str, claim: dict[str, Any], cache: dict[str, Any] | None = None,
-                tol: float | None = None) -> list[dict[str, Any]]:
-    """Results for one validated claim. A fact must match its entry on value, unit, family and period."""
+                tol: float | None = None, as_of: str | None = None) -> list[dict[str, Any]]:
+    """Results for one validated claim. Every cited entry must exist and be available at as_of (default: now; a
+    later entry fails as missing_id: it did not exist yet). A fact must match its entry on value, unit, family and
+    period. A fact or an event may not rest on a user_supplied or excluded entry (wrong_fact)."""
     cache = {} if cache is None else cache
+    as_of = as_of or common.utc_iso()
 
     def entry(eid: str) -> dict[str, Any] | None:
         if eid not in cache:
@@ -258,8 +289,14 @@ def check_claim(run: str, claim: dict[str, Any], cache: dict[str, Any] | None = 
         results.append(_fail("ADVICE", match["phrase"], "advice", "advice wording"))
     if claim["type"] != "fact":
         for eid in claim["cite"]:
-            if entry(eid) is None:
+            found = entry(eid)
+            if found is None:
                 results.append(_fail(eid, "", "missing_id", "no such evidence ID in this run"))
+            elif late(found, as_of):
+                results.append(_fail(eid, "", "missing_id", late(found, as_of)))
+            elif claim["type"] == "event" and found.get("source_tier") in NEVER_SUPPORT:
+                results.append(_fail(eid, "", "wrong_fact",
+                                     f"source tier {found['source_tier']} can never support a claim"))
         if claim["type"] == "analysis":
             # Event text is not scanned: 8-K item numbers ("2.02") read as figures. Its exact-quote check is B3.
             for figure in _figures(claim["text"]):
@@ -270,6 +307,11 @@ def check_claim(run: str, claim: dict[str, Any], cache: dict[str, Any] | None = 
     found = entry(eid)
     if found is None:
         return results + [_fail(eid, value, "missing_id", "no such evidence ID in this run")]
+    if late(found, as_of):
+        return results + [_fail(eid, value, "missing_id", late(found, as_of))]
+    if found.get("source_tier") in NEVER_SUPPORT:
+        return results + [_fail(eid, value, "wrong_fact",
+                                f"source tier {found['source_tier']} can never support a claim")]
     try:
         quantity = verify.parse_quantity(value)
     except ToolError:
@@ -299,11 +341,13 @@ def check_claim(run: str, claim: dict[str, Any], cache: dict[str, Any] | None = 
     return results
 
 
-def check_claims(run: str, claims: list[dict[str, Any]], tol: float | None = None) -> list[dict[str, Any]]:
+def check_claims(run: str, claims: list[dict[str, Any]], tol: float | None = None,
+                 as_of: str | None = None) -> list[dict[str, Any]]:
     cache: dict[str, Any] = {}
+    as_of = as_of or common.utc_iso()
     results = []
     for claim in claims:
-        results.extend(check_claim(run, claim, cache, tol))
+        results.extend(check_claim(run, claim, cache, tol, as_of))
     return results
 
 
@@ -398,9 +442,9 @@ def fact_binding(run: str, text: str, tol: float | None = None) -> list[dict[str
     return failures
 
 
-def _prose_results(run: str, text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _prose_results(run: str, text: str, as_of: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """verify.py report mode (which logs its own checks), its failures mapped to the typed reasons, plus fact
-    binding. Returns (all results, the fact-binding failures)."""
+    binding and the look-ahead guard. Returns (all results, the failures verify.py did not log)."""
     _, data = verify.verify_report(run, text, None)
     results: list[dict[str, Any]] = []
     for item in data["passed"]:
@@ -418,9 +462,14 @@ def _prose_results(run: str, text: str) -> tuple[list[dict[str, Any]], list[dict
     for match in data["advice"]["matches"]:
         results.append(_fail("ADVICE", match["phrase"], "advice", "advice wording"))
     binding = fact_binding(run, text)
+    cited = dict.fromkeys(i for group in verify._CITE.findall(text or "") for i in re.findall(r"E\d+", group))
+    for eid in cited:
+        entry = common.read_evidence(run, eid)
+        if entry is not None and late(entry, as_of):
+            binding.append(_fail(eid, "", "missing_id", late(entry, as_of)))
     for item in binding:
         results = [r for r in results if not (r["status"] == "PASS" and r["cite"] == item["cite"]
-                                              and r["claim"] == item["claim"])]
+                                              and (r["claim"] == item["claim"] or item["code"] == "missing_id"))]
         results.append(item)
     return results, binding
 
@@ -445,20 +494,22 @@ def _dedupe(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def check_report(run: str, text: str, claims: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def check_report(run: str, text: str, claims: list[dict[str, Any]] | None = None,
+                 as_of: str | None = None) -> dict[str, Any]:
     """Jev's check of one analyst reply. Returns {result, mode, results[{cite, claim, status, reason, code}],
     failures}. Every FAIL reason starts with one of FAILURE_REASONS.
 
     mode "claims" (primary): every typed claim is checked on its own (value, unit, family, period), and the prose may
     contain no figure that a fact claim does not declare. mode "prose" (fallback, only when there are no claims, such
     as a user-facing answer): verify.py report mode plus text-matching fact binding. Both log to verifications.jsonl."""
+    as_of = as_of or common.utc_iso()
     if claims is None:
-        results, binding = _prose_results(run, text)
+        results, binding = _prose_results(run, text, as_of)
         _log(run, binding)
         mode = "prose"
     else:
         advice = verify.advice_matches(text)
-        results = _dedupe(check_claims(run, claims) + undeclared_figures(text, claims)
+        results = _dedupe(check_claims(run, claims, as_of=as_of) + undeclared_figures(text, claims)
                           + [_fail("ADVICE", m["phrase"], "advice", "advice wording") for m in advice])
         _log(run, results)
         claim_advice = [r["claim"] for r in results if r["code"] == "advice"]
@@ -491,20 +542,28 @@ def extract_json(text: str) -> Any:
     return obj
 
 
-def _ids(run: str, raw: Any, where: str) -> list[str]:
+def _ids(run: str, raw: Any, where: str, as_of: str | None = None) -> list[str]:
     if not isinstance(raw, list) or not all(isinstance(i, str) and _EID.match(i) for i in raw):
         raise ToolError("bad_output", f"{where} must be a list of evidence IDs like E12")
-    missing = [i for i in raw if common.read_evidence(run, i) is None]
-    if missing:
-        raise ToolError("bad_output", f"{where} cites unknown IDs {', '.join(missing)}")
+    as_of = as_of or common.utc_iso()
+    for eid in raw:
+        entry = common.read_evidence(run, eid)
+        if entry is None:
+            raise ToolError("bad_output", f"{where} cites unknown ID {eid}")
+        if late(entry, as_of):
+            raise ToolError("bad_output", f"{where}: {late(entry, as_of)}")
     return list(dict.fromkeys(raw))
 
 
-def parse_questions(run: str, text: str) -> list[dict[str, Any]]:
+def parse_questions(run: str, text: str, *, required: bool = False, as_of: str | None = None) -> list[dict[str, Any]]:
+    """Yoko's round-2 questions: 0 to 3, at least one when `required` (the primaries disagree on the headline
+    horizon; CONTEXT section 5, step 6). Each has a target analyst, the question and the IDs it is about."""
     obj = extract_json(text)
     questions = obj.get("questions")
-    if not isinstance(questions, list) or not 1 <= len(questions) <= 3:
-        raise ToolError("bad_output", "questions must be a list of 1 to 3 items")
+    if not isinstance(questions, list) or len(questions) > 3:
+        raise ToolError("bad_output", "questions must be a list of 0 to 3 items")
+    if required and not questions:
+        raise ToolError("bad_output", "the primaries disagree on the headline horizon: at least one question is required")
     out = []
     for index, item in enumerate(questions):
         if not isinstance(item, dict):
@@ -515,13 +574,47 @@ def parse_questions(run: str, text: str) -> list[dict[str, Any]]:
         question = str(item.get("question") or "").strip()
         if not question or len(question) > 400:
             raise ToolError("bad_output", f"question {index + 1}: question must be 1 to 400 characters")
-        out.append({"target": target, "question": question, "cites": _ids(run, item.get("cites", []),
-                                                                          f"question {index + 1} cites")})
+        if verify.advice_matches(question):
+            raise ToolError("bad_output", f"question {index + 1}: advice wording")
+        out.append({"target": target, "question": question,
+                    "cites": _ids(run, item.get("cites", []), f"question {index + 1} cites", as_of)})
     return out
 
 
-def parse_verdict(run: str, text: str) -> dict[str, Any]:
-    """Schema check, proof check (exists, PASS-verified, not user_supplied) and advice scan."""
+def primaries_disagree(horizon: str, stances: dict[str, dict[str, str]]) -> bool:
+    """True when the horizon's primary analysts (CONTEXT section 7) with data take different stances."""
+    from .confidence import PRIMARY
+    seen = {stances[role][horizon] for role in PRIMARY[horizon]
+            if role in stances and stances[role][horizon] != "no_data"}
+    return len(seen) > 1
+
+
+def unsupported_shift(round1: dict[str, str], round2: dict[str, str] | None, round1_cites: list[str],
+                      round2_cites: list[str]) -> bool:
+    """A round-2 stance that changed on any horizon without citing evidence the round-1 report did not already
+    cite (CONTEXT section 5, step 6). Confidence then uses the round-1 stance."""
+    if not round2:
+        return False
+    changed = any(round2.get(h) != round1.get(h) for h in HORIZONS)
+    return changed and not (set(round2_cites) - set(round1_cites))
+
+
+FLIP_KINDS = ("metric_threshold", "indicator_state", "event", "narrative")
+_REF_NEEDED = ("metric_threshold", "indicator_state", "event")
+
+
+def _prose_figures(text: str) -> list[str]:
+    return [m.group(0) for m in verify._NUM_IN_TEXT.finditer(verify._mask(verify._CITE.sub(" ", text)))
+            if verify._looks_like_claim(m.group("num"), bool(m.group("suf")))]
+
+
+def parse_verdict(run: str, text: str, as_of: str | None = None) -> dict[str, Any]:
+    """Yoko's verdict JSON (CONTEXT section 5, step 7): direction and a one-line why per horizon, 3 proof IDs,
+    1 to 3 structured flip conditions, disagreement. Proofs must exist, be available at as_of, be PASS-verified and
+    never rest on a user_supplied or excluded entry. A flip that names a metric, an indicator or an event must cite
+    the entry it is about. The prose carries no figures (they live behind the proof IDs) and no advice wording.
+    Confidence is not read from the model: verdict_payload() takes it from engine/confidence.py."""
+    as_of = as_of or common.utc_iso()
     obj = extract_json(text)
     horizons = obj.get("horizons")
     if not isinstance(horizons, dict):
@@ -538,32 +631,81 @@ def parse_verdict(run: str, text: str) -> dict[str, Any]:
         if not why or len(why) > 300:
             raise ToolError("bad_output", f"horizons.{h}.why must be 1 to 300 characters")
         out_h[h] = {"direction": direction, "why": why}
-    proofs = _ids(run, obj.get("proofs"), "proofs")
-    if len(proofs) != 3:
+    proofs = _ids(run, obj.get("proofs"), "proofs", as_of)
+    if len(proofs) != 3 or len(obj.get("proofs")) != 3:
         raise ToolError("bad_output", "exactly 3 distinct proofs are required")
     latest = common.latest_verifications(run)
     for pid in proofs:
         entry = common.read_evidence(run, pid) or {}
-        if entry.get("source_tier") == "user_supplied":
-            raise ToolError("bad_output", f"{pid} is user-supplied and can never be a proof")
+        if entry.get("source_tier") in NEVER_SUPPORT:
+            raise ToolError("bad_output", f"{pid} is {entry.get('source_tier')} and can never be a proof")
         if latest.get(pid, {}).get("result") != "PASS":
             raise ToolError("bad_output", f"{pid} is not a PASS-verified citation in this run")
-    flips = str(obj.get("flips") or "").strip()
+    raw_flips = obj.get("flips")
+    if not isinstance(raw_flips, list) or not 1 <= len(raw_flips) <= 3:
+        raise ToolError("bad_output", "flips must be a list of 1 to 3 conditions")
+    flips = []
+    for index, item in enumerate(raw_flips, 1):
+        if not isinstance(item, dict):
+            raise ToolError("bad_output", f"flip {index} is not an object")
+        kind = str(item.get("kind", ""))
+        if kind not in FLIP_KINDS:
+            raise ToolError("bad_output", f"flip {index}: kind must be one of {', '.join(FLIP_KINDS)}")
+        flip_text = str(item.get("text") or "").strip()
+        if not flip_text or len(flip_text) > 300:
+            raise ToolError("bad_output", f"flip {index}: text must be 1 to 300 characters")
+        ref = item.get("ref")
+        if kind in _REF_NEEDED or ref is not None:
+            ref = _ids(run, [ref] if isinstance(ref, str) else ref, f"flip {index} ref", as_of)
+            if len(ref) != 1:
+                raise ToolError("bad_output", f"flip {index}: ref must be one evidence ID")
+            ref = ref[0]
+        flips.append({"kind": kind, "text": flip_text, "ref": ref})
     disagreement = str(obj.get("disagreement") or "").strip()
-    if not flips or len(flips) > 300:
-        raise ToolError("bad_output", "flips must be 1 to 300 characters")
     if len(disagreement) > 300:
         raise ToolError("bad_output", "disagreement must be at most 300 characters")
-    prose = "\n".join([*(v["why"] for v in out_h.values()), flips, disagreement])
+    prose = "\n".join([*(v["why"] for v in out_h.values()), *(f["text"] for f in flips), disagreement])
     advice = verify.advice_matches(prose)
     if advice:
         raise ToolError("bad_output", "advice wording in verdict: " + ", ".join(sorted({m["phrase"] for m in advice})))
-    numbers = [m.group(0) for m in verify._NUM_IN_TEXT.finditer(verify._mask(verify._CITE.sub(" ", prose)))
-               if verify._looks_like_claim(m.group("num"), bool(m.group("suf")))]
+    numbers = _prose_figures(prose)
     if numbers:
         raise ToolError("bad_output", "verdict prose must not contain numbers (cite proofs instead): "
                         + ", ".join(numbers[:5]))
     return {"horizons": out_h, "proofs": proofs, "flips": flips, "disagreement": disagreement or "none"}
+
+
+def headline_horizon(goal: str) -> str:
+    """The goal picks the headline horizon; all reads medium (DECISIONS, Horizons and output)."""
+    return "medium" if goal == "all" else goal
+
+
+def citation_counts(run: str) -> dict[str, int]:
+    """EVENTS.md verdict citations: verified (latest PASS), total (checked, not withdrawn), corrected."""
+    summary = common.citation_summary(run)
+    return {"verified": summary["passed"], "total": summary["checked"], "corrected": len(summary["corrected"])}
+
+
+def verdict_payload(run: str, verdict: dict[str, Any], confidence: dict[str, dict[str, Any]], goal: str) -> dict[str, Any]:
+    """The `verdict` event payload (EVENTS.md) from a parsed verdict and engine/confidence.py results per horizon.
+    Code writes the headline; the event log validates the result again on append."""
+    from . import events
+    not_enough = any(confidence[h]["not_enough_evidence"] for h in HORIZONS)
+    horizons = {h: {"direction": verdict["horizons"][h]["direction"],
+                    "confidence": None if not_enough else confidence[h]["confidence"],
+                    "why": verdict["horizons"][h]["why"]} for h in HORIZONS}
+    lead = headline_horizon(goal)
+    headline = (f"{lead.capitalize()} term: not enough evidence" if not_enough else
+                f"{lead.capitalize()} term: {horizons[lead]['direction']} ({horizons[lead]['confidence']} confidence)")
+    prose = "\n".join([headline, verdict["disagreement"], *(v["why"] for v in horizons.values()),
+                       *(f["text"] for f in verdict["flips"])])
+    advice = sorted({m["phrase"] for m in verify.advice_matches(prose)})
+    payload = {"headline": headline, "horizons": horizons, "proofs": verdict["proofs"], "flips": verdict["flips"],
+               "disagreement": verdict["disagreement"], "citations": citation_counts(run),
+               "advice_scan": {"checked": True, "matches": advice}, "disclaimer": events.DISCLAIMER,
+               "not_enough_evidence": not_enough}
+    events.validate("verdict", "chief", payload)
+    return payload
 
 
 # --------------------------------------------------------------------------

@@ -32,6 +32,8 @@
 | A10 | Desktop shell: decided at the packaging phase (PROPOSED: Tauri plus a bundled Python sidecar) | OPEN |
 | A11 | Event contract: `docs/contracts/EVENTS.md` wins over the Roundtable v0 frontend's contract (`protocol.js`, `roundtable-events.md`). Phase F3 rewrites `web/protocol.js` to match EVENTS.md exactly, with strict field lists. The v0 build is kept under `web/legacy-roundtable-v0/` for reference only; nothing serves it | DECIDED (15 Dec) |
 | A12 | Verdicts must carry the disclaimer; `advice_scan` is `{checked, matches[]}` and must be checked and empty; FAIL results carry a CONTEXT §6 failure code. `doji purge --all` deletes the whole store (runs, events, verdicts, alerts, theories, graph, exposures, scorecard); `--run` deletes that run only | DECIDED (15 Dec) |
+| A13 | Confidence v2 (`engine/confidence.py`) follows CONTEXT §7; where §7 is silent it keeps v1: start at medium, one level down per penalty (uncorrected citation failure, news opposing the direction, precedent not run or < 3 events); high only with no penalties, all checked citations passing and every primary agreeing; long at most medium; news no_data treated like thin coverage (KEEP); a non-primary's stance has no effect; user_supplied citations left out; a primary split means "differs from consensus" (low). v1 `stockdesk confidence` is unchanged | ASSUMED (B2) |
+| A14 | The look-ahead guard and the tier rule use the 8 failure codes: an entry available after the run's as-of time fails as `missing_id` (it did not exist yet); a fact or event resting on a `user_supplied` or `excluded` entry fails as `wrong_fact`. `available_at` defaults to `retrieved_at`; a derived entry is available no earlier than its latest input. Connectors set real availability times (SEC acceptance, bar close) in B3 | ASSUMED (B2) |
 
 ## Research and signals (D1–D8, record file 11)
 | # | Decision | Status |
@@ -58,6 +60,7 @@
 | T5 | Exposure tags come from the company's own filings (10-K risk factors, segments), with exact quotes | DECIDED (15 Dec) |
 
 ## Open (owner to decide)
+- CONTEXT §6 says only T1–T4 can support a claim, but precedent returns and every news entry are `unrated` today (Stock Desk record, Evidence). B2 blocks only `user_supplied` and `excluded`. Blocking `unrated` too would stop every precedent fact and every news event claim until B3 assigns tiers. Decide which.
 - Strict field lists (A11) vs EVENTS.md's "extra payload keys are allowed, and the page ignores them": if the page refuses unknown keys, EVENTS.md and `engine/events.py` must refuse them too (today they allow them, and trust results add `code`). Decide before F3.
 - Token streaming event (`report_delta`) for perceived speed: decide at frontend phase F3.
 - Desktop shell technology (A10).
