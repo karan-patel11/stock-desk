@@ -1,9 +1,102 @@
-# Decisions
+# DOJI decisions log
+
+**DECIDED** = owner approved · **ASSUMED** = Claude's recommended default, used because the owner said "works" without confirming each one. Karan can change any ASSUMED line; Claude Code then updates the affected code and docs together.
+
+## Product and scope
+| # | Decision | Status | Date |
+|---|---|---|---|
+| P1 | Name is DOJI by KAPS (formerly Stock Desk); the owner is firm. Trademark clearance not done; the risk is the owner's | DECIDED | 15 Dec |
+| P2 | Research lab, not a tipping tool. No buy/sell, no targets | DECIDED | 7 Dec |
+| P3 | Audience: analysts and serious investors (replaces "learners") | ASSUMED (C3) | 15 Dec |
+| P4 | Two surfaces: Desk (terminal, no characters) and Roundtable (3D room, conversation only) | DECIDED | 14–15 Dec |
+| P5 | Backend complete first, then frontend | DECIDED | 15 Dec |
+| P6 | Development happens in Claude Code on the owner's Mac | DECIDED | 15 Dec |
+| P7 | Priorities: latency and flow | DECIDED | 15 Dec |
+| P8 | Downloadable desktop app (this supersedes the 26 Nov "no GUI installers in v1") | DECIDED | Dec |
+| P9 | Search bar, customizable grid layout, portfolio settings, autorun tracking, daily digest, "surreal" web and app experience | DECIDED | 15 Dec |
+| P10 | Clear user-facing statement of what DOJI delivers (research outcomes, never returns) | DECIDED | 15 Dec |
+| P11 | US first; India as a separate pack after v1 | DECIDED | 30 Nov |
+
+## Architecture
+| # | Decision | Status |
+|---|---|---|
+| A1 | Own engine: blackboard plus event log; Switch retired to legacy | DECIDED (26 Nov) |
+| A2 | Models have no tools; code fetches everything first | DECIDED |
+| A3 | Local only, 127.0.0.1, no credential storage, zero telemetry | DECIDED |
+| A4 | **Agent design = 27 Nov version:** typed claims (fact/event/analysis), confidence v2, budget 8 + 5 + 1, round 2 passes claims not stances, unsupported_shift | ASSUMED (C1) |
+| A5 | Crew: Yoko (chief), Theo (fundamental), Iris (technical), Remy (news), Jev (code verifier) | DECIDED (13–14 Dec) |
+| A6 | Cross-checks via Yoko; redirects between lanes; user can ask agents directly (user input is unverified) | DECIDED (14 Dec) |
+| A7 | Keep package name `stockdesk` until the branches are merged; rename last | ASSUMED (C5) |
+| A8 | Default AI route chosen after measuring Claude Code vs API key on 15 runs each | ASSUMED (C5) |
+| A9 | Roundtable 3D: Three.js (vendored) room with 2D crew cutouts | ASSUMED |
+| A10 | Desktop shell: decided at the packaging phase (PROPOSED: Tauri plus a bundled Python sidecar) | OPEN |
+
+## Research and signals (D1–D8, record file 11)
+| # | Decision | Status |
+|---|---|---|
+| D1 | News & Events (Remy) replaces sentiment | ASSUMED (C2) |
+| D2 | GDELT tone dropped as a signal; tone only as an event property; GDELT not used for India | ASSUMED |
+| D3 | Precedents with n < 30 shown as cases; never raise confidence | ASSUMED |
+| D4 | Agreement counts only across independent evidence types; news can only lower confidence | ASSUMED |
+| D5 | Technical agent leads with tested signals: gated 5-day reversal; long momentum only when breadth ≥ 60%; medium marked weak; RSI/SMA as description only | ASSUMED |
+| D6 | Spec frozen as v1: labels d250e7…, 7.01 = news. Later changes are numbered, pre-declared variants | ASSUMED |
+| D7 | India thresholds: 1% two-listing check, 30% corporate-action check, 60-min merge window, 90% accuracy bars | ASSUMED (applies when the India pack is built) |
+| D8 | Yahoo/Kaggle data fine for personal research; nothing public until a licensed source or legal review | ASSUMED (C4) |
+| — | tags_8k v2 approved; 5.02 = news; 7.01 = news (variant A) | DECIDED (29–30 Nov) |
+| — | SEC acceptance times UTC → New York with a 16:00 cutoff | DECIDED |
+| — | 8-K labels deterministic, using the "Tagging for Correct Aggregation" method | DECIDED |
+
+## Tracking, alerts, digest, theories
+| # | Decision | Status |
+|---|---|---|
+| T1 | Autorun has two tiers: code-only watch checks (0 AI calls) and full reviews only on material change; 5 full reviews per day by default | ASSUMED |
+| T2 | Digest in-app plus desktop notification by default; optional email through the user's own SMTP via env vars, nothing stored | ASSUMED (C6) |
+| T3 | Knock-on alerts show the link and its sources; no predicted impact unless measured | ASSUMED (C7) |
+| T4 | Theories: AI proposes chains; code checks each link (sourced or "assumption"); labelled unconfirmed; watch list; scored hit, miss or unclear; scorecard per chain type | DECIDED (15 Dec, "works") |
+| T5 | Exposure tags come from the company's own filings (10-K risk factors, segments), with exact quotes | DECIDED (15 Dec) |
+
+## Open (owner to decide)
+- Token streaming event (`report_delta`) for perceived speed: decide at frontend phase F3.
+- Desktop shell technology (A10).
+- Hedging views and trading-style profiles: requested, not designed.
+- Which optional factor feeds to add first (weather, crops, commodities), after checking their terms.
+- Ask Anthropic to confirm that a free open-source tool may launch the user's Claude Code.
+- SEBI and US registration questions before any public launch.
+- Logo kit: name clearance, hand-drawn lettering vs an OFL font, native Figma file, favicon wing gap, minimum width, clear space, wing angle.
+
+## Loose ends carried from research (record file 09)
+1. US out-of-sample test 2018–2026 with SPY (most important).
+2. Survivorship: 302 companies without an SEC ID; no delisted prices (disclose).
+3. NYSE half-day sessions mis-timed (add a static list).
+4. Peer-propagation test on 8-K data 2004–2017 (decides whether graph links can ever claim impact).
+5. Earnings-surprise test (EPS history is already in fund.py).
+6. Text labels for 8-K items 8.01 and 5.02 (90% on 200 labelled).
+7. Push `feat/news-gate`; delete `tags_8k_v2_pre_approval.yaml`; settle the 383 vs 384 test count.
+
+---
+
+## Stock Desk record (6 Nov – 15 Dec 2026)
+
+This is the decision log of the code as it is built today, carried over unchanged from Stock Desk (merged in B0).
+It records what was built and why. **Where it conflicts with the DOJI tables above, the tables win.** Known
+conflicts, to be resolved in the phase that touches them:
+
+- Rule 4 ("Switch stays central") is superseded by A1 (own engine; Switch retired to legacy).
+- Rule 6 (dependencies) is superseded by `CLAUDE.md` rule 8 (pytest at run time for tests; vendored Three.js for the
+  Roundtable only).
+- "Sentiment" is superseded by D1 and D2 (News & Events replaces sentiment; GDELT tone only as an event property).
+- "Packaging" (pipx from git, no GUI) is superseded by P8 (downloadable desktop app); pipx stays the dev install.
+- "Not built: percentage confidence scores" and the confidence rules here are the v1 rules; confidence v2 (A4,
+  CONTEXT §7) replaces them in B2.
+- **OPEN, ask Karan:** `CLAUDE.md` rule 4 says no credential is ever stored in a file. `stockdesk init` writes
+  `~/.stockdesk/config.env` with `SEC_USER_AGENT` (not a credential), but `scripts/narrator.py` reads
+  `SLACK_BOT_TOKEN` from that same file (`config.env.example` documents it). Not changed in B0. (The "`.env` is no
+  longer read" line under Packaging below is still true for the tools.)
 
 Design decisions for Stock Desk, locked on 2026-11-06 and updated through 2026-11-08. Each section says what is
 built, what is deferred and what is not done.
 
-## Rules for every change
+### Rules for every change
 
 1. No number without evidence: every number shown comes from a tool and carries an evidence ID.
 2. Fail closed: missing data is an explicit error or "no data", never a guess.
@@ -18,7 +111,7 @@ built, what is deferred and what is not done.
 8. One feature per commit, never squashed.
 9. CLI contract: one JSON object on stdout; error codes no_data, source_unavailable, bad_input, rate_limited.
 
-## Evidence and verification (built)
+### Evidence and verification (built)
 
 - Every evidence entry has `source_tier`: T1 (SEC) or T2 (yfinance market data, "unofficial, disclosed"). The news
   tiers T3 and T4, and the labels company_statement and excluded, are defined but not applied, because tiered news
@@ -42,7 +135,7 @@ built, what is deferred and what is not done.
 - GDELT calls are spaced at least 5.5 s apart across processes, cached, and return `rate_limited` on HTTP 429 without
   retrying.
 
-## Sentiment (tier weighting deferred)
+### Sentiment (tier weighting deferred)
 
 - **Tiered, weighted sentiment is deferred: GDELT has no per-article tone (tested; ToneChart lists about 29% of
   articles in integer bins).** The design was tone weighted by source tier (`config/source_tiers.json`, curated,
@@ -67,7 +160,7 @@ built, what is deferred and what is not done.
   Counting the missing 14- and 30-day windows as `no_data` would force short and medium confidence to low on every
   run, so they are `not_measured`. Sentiment's stance never counts toward high; since CAP, its absence blocks high.
 
-## Horizons and output (built)
+### Horizons and output (built)
 
 - Fixed horizons: short (1–4 weeks), medium (3–6 months), long (1–3 years). Tools run once with the widest settings
   (12 quarters, 2y, 90 days, precedent windows 5/30/90/250); every horizon reads the same evidence.
@@ -83,7 +176,7 @@ built, what is deferred and what is not done.
   disclaimer, as the card format shows.
 - Room alias `chief` for desk-chief, from the documented room `aliases:` field. Not yet seen working in Slack.
 
-## Narrator (built)
+### Narrator (built)
 
 - `scripts/narrator.py`: read-only Slack listener that speaks "🔊 " lines locally with `say` or `espeak`. It may call
   only conversations.history and conversations.replies; it never posts and never talks to agents.
@@ -91,7 +184,7 @@ built, what is deferred and what is not done.
 - SLACK_BOT_TOKEN and SLACK_CHANNEL_ID come from `.env`. Tests use hand-written fixtures in Slack's documented
   response shape, because no real responses were recorded.
 
-## Packaging (built 2026-11-08)
+### Packaging (built 2026-11-08)
 
 - **Install channel: pipx from git.** `pipx install git+https://github.com/karan-patel11/stock-desk` gives one
   isolated `stockdesk` command. **No PyPI for v1**: nothing is published anywhere. If PyPI is wanted later, first check
@@ -120,7 +213,7 @@ built, what is deferred and what is not done.
   connection on the server (`docs/TEMPLATES.md`), not a platform, so the param keeps no default and the deployer picks it.
 - **Windows is untested.**
 
-## Known limitations
+### Known limitations
 
 - **Banks and insurers are unsupported.** Their quarterly revenue uses tags `fund.py` does not read (JPM:
   `RevenuesNetOfInterestExpense`), so the freshness check returns revenue as no_data. Any other metric that is
@@ -139,7 +232,7 @@ built, what is deferred and what is not done.
 - **Minor RSI/ATR drift from Wilder seeding:** the values move slightly with the lookback (ATR(14) for NKE: 1.241715
   on 1 year of bars, 1.241751 on 2 years).
 
-## Not built
+### Not built
 
 - A separate research mode or second chat.
 - Per-user view preferences.
