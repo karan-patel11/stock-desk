@@ -236,4 +236,5 @@ def test_unrated_and_untiered_entries_never_move_confidence(run_id):
     common.append_verification(run_id, unrated, "9.9B", "FAIL", "wrong_fact: test")
     assert conf.citations_for_confidence(run_id) == {"checked": 1, "uncorrected": [], "all_pass": True}
     assert trust.fact_support({"id": "E1"}).startswith("unrated source")   # a ledger older than tiers
-    assert trust.fact_support({"id": "E1", "source_tier": "company_statement"}) is None
+    assert trust.fact_support({"id": "E1", "source_tier": "company_statement"}).startswith("source tier company")
+    assert trust.fact_support({"id": "E1", "source_tier": "T4"}) is None

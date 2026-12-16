@@ -150,7 +150,8 @@ CLAIM_TYPES = ("fact", "event", "analysis")
 FAILURE_REASONS = ("off_small", "off_large", "unit_swap", "wrong_fact", "wrong_period", "missing_id", "uncited",
                    "advice")
 NEVER_SUPPORT = ("user_supplied", "excluded")   # discussable, never support for a fact, an event or a proof
-EVENT_ONLY = ("unrated",)   # DECISIONS A16: may back an event claim, never a fact, a proof or confidence
+FACT_TIERS = ("T1", "T2", "T3", "T4")   # CONTEXT section 6: only these support a fact claim or a proof
+EVENT_ONLY = ("unrated", "company_statement")   # A16 (unrated); A18 ASSUMED (company_statement): events only
 
 
 def tier_of(entry: dict[str, Any]) -> str:
@@ -159,12 +160,14 @@ def tier_of(entry: dict[str, Any]) -> str:
 
 
 def fact_support(entry: dict[str, Any]) -> str | None:
-    """Why the entry cannot back a fact claim or a proof, or None when it can (tiers T1-T4, company_statement)."""
+    """Why the entry cannot back a fact claim or a proof, or None when it can (tiers T1-T4 only)."""
     tier = tier_of(entry)
     if tier in NEVER_SUPPORT:
         return f"source tier {tier} can never support a claim"
-    if tier in EVENT_ONLY:
+    if tier == "unrated":
         return f"unrated source: {entry.get('id')} ({entry.get('tool') or 'unknown tool'}) can back an event claim only"
+    if tier not in FACT_TIERS:
+        return f"source tier {tier}: {entry.get('id')} can back an event claim only"
     return None
 OFF_SMALL_MAX = 0.10      # a wrong value within 10% of the stored one is off_small, beyond it off_large
 MAX_CLAIMS = 40
