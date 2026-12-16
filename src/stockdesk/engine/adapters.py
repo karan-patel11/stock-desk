@@ -30,11 +30,12 @@ _KEY_SHAPES = re.compile(
     r"(sk-ant-[A-Za-z0-9_\-]{8,}|sk-[A-Za-z0-9_\-]{16,}|AIza[0-9A-Za-z_\-]{20,}|xox[abpr]-[A-Za-z0-9\-]{10,}"
     r"|sk-CANARY[A-Za-z0-9_\-]*|AIzaCANARY[A-Za-z0-9_\-]*|xoxb-CANARY[A-Za-z0-9_\-]*)"
 )
-_SECRET_ENV = re.compile(r"(_KEY|_TOKEN|_SECRET)$")
+_SECRET_ENV = re.compile(r"(_KEY|_TOKEN|_SECRET|_PASSWORD)$")
 
 
 def redact(text: Any) -> str:
-    """Strip key-shaped strings and the value of any env var named *_KEY/*_TOKEN/*_SECRET (NFR-S2)."""
+    """Strip key-shaped strings and the value of any env var named *_KEY/*_TOKEN/*_SECRET/*_PASSWORD (NFR-S2;
+    *_PASSWORD covers DOJI_SMTP_PASSWORD, CONTEXT §13)."""
     out = str(text)
     for name, value in os.environ.items():
         if _SECRET_ENV.search(name) and value and len(value) >= 8:
@@ -109,10 +110,30 @@ def _http_error(response: requests.Response, provider: str) -> AdapterError:
         return AdapterError("provider_unavailable", f"{provider} is unavailable (HTTP {status})",
                             _retry_after(response.headers))
     try:
-        message = response.json().get("error", {}).get("message", "")
+        body = response.json()
     except ValueError:
+        body = None
+    error = body.get("error") if isinstance(body, dict) else None
+    if isinstance(error, dict):
+        message = str(error.get("message", ""))[:200]
+    elif isinstance(error, str):                    # Ollama: {"error": "<message>"}
+        message = error[:200]
+    else:
         message = response.text[:200]
     return AdapterError("bad_output", f"{provider} rejected the request (HTTP {status}): {message}")
+
+
+def _model_ids(response: requests.Response, provider: str) -> list[str]:
+    """The ids in a {"data": [{"id": ...}, ...]} model list; any other shape is bad_output, never a crash."""
+    try:
+        data = response.json().get("data")
+    except (ValueError, AttributeError):
+        raise AdapterError("bad_output", f"{provider} returned a model list that is not a JSON object") from None
+    if not isinstance(data, list):
+        raise AdapterError("bad_output", f"{provider} returned a model list without a data array")
+    if not all(isinstance(m, dict) for m in data):
+        raise AdapterError("bad_output", f"{provider} returned a model list entry that is not an object")
+    return [str(m["id"]) for m in data if m.get("id")]
 
 
 # Kept module-level so tests can swap the transport without a network.
@@ -210,11 +231,13 @@ class AnthropicAdapter:
     def list_models(self) -> list[str]:
         try:
             response = _send("GET", f"{self.base}/models?limit=100", headers=self._headers(), timeout=15)
+        except requests.Timeout:
+            raise AdapterError("timeout", "Anthropic did not list models within 15s") from None
         except requests.RequestException as exc:
             raise AdapterError("provider_unavailable", f"Anthropic: {type(exc).__name__}") from None
         if response.status_code != 200:
             raise _http_error(response, "Anthropic")
-        return [m["id"] for m in response.json().get("data", []) if m.get("id")]
+        return _model_ids(response, "Anthropic")
 
     def complete(self, *, run_id: str, role: str, system: str, user: str, max_output_tokens: int,
                  timeout_s: int, model: str) -> Completion:
@@ -280,11 +303,13 @@ class OpenAICompatibleAdapter:
     def list_models(self) -> list[str]:
         try:
             response = _send("GET", f"{self.base()}/models", headers=self._headers(), timeout=15)
+        except requests.Timeout:
+            raise AdapterError("timeout", "provider did not list models within 15s") from None
         except requests.RequestException as exc:
             raise AdapterError("provider_unavailable", f"{self.base()}: {type(exc).__name__}") from None
         if response.status_code != 200:
             raise _http_error(response, "provider")
-        return sorted(m["id"] for m in response.json().get("data", []) if m.get("id"))
+        return sorted(_model_ids(response, "provider"))
 
     def complete(self, *, run_id: str, role: str, system: str, user: str, max_output_tokens: int,
                  timeout_s: int, model: str) -> Completion:
@@ -379,7 +404,9 @@ class ClaudeCodeAdapter:
             data = json.loads(proc.stdout or "{}")
         except ValueError:
             data = {}
-        text = data.get("result") if isinstance(data, dict) else None
+        if not isinstance(data, dict):   # valid JSON but not the result object: treated like unreadable output
+            data = {}
+        text = data.get("result")
         if proc.returncode != 0 or data.get("is_error") or not isinstance(text, str):
             blob = redact((proc.stderr or "") + " " + str(data.get("result", "")))[:300].lower()
             if any(w in blob for w in ("log in", "login", "not authenticated", "invalid api key", "/login")):

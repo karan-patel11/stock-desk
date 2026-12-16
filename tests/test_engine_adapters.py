@@ -524,3 +524,50 @@ def test_real_transport_uses_one_keep_alive_session_per_thread(monkeypatch):
     adapters._send("GET", "https://a.invalid/x")
     adapters._send("POST", "https://a.invalid/y", json={})
     assert seen[0][0] == seen[1][0] and [s[1] for s in seen] == ["GET", "POST"]
+
+
+# ---------------- defects found while writing the tests above (fixed in the same commit as these tests) ---------
+
+@pytest.mark.parametrize("body", [{"error": "model 'llama9' not found"}, ["unexpected"], "just a string", {"error": 5}])
+def test_a_4xx_body_of_any_json_shape_is_bad_output_not_a_crash(body):
+    """Ollama answers {"error": "<message>"}; other shapes must not raise AttributeError either."""
+    err = adapters._http_error(FakeResponse(404, body), "P")
+    assert err.code == "bad_output" and "404" in err.detail
+    if isinstance(body, dict) and isinstance(body["error"], str):
+        assert "llama9" in err.detail
+
+
+@pytest.mark.parametrize("make,env", [(adapters.AnthropicAdapter, ("ANTHROPIC_API_KEY", ANTHROPIC_CANARY)),
+                                      (adapters.OpenAICompatibleAdapter, ("OPENAI_API_KEY", OPENAI_CANARY))])
+@pytest.mark.parametrize("answer", [FakeResponse(200, None, text="<html>"), FakeResponse(200, ["a"]),
+                                    FakeResponse(200, {"data": "nope"}), FakeResponse(200, {"data": ["m"]})])
+def test_list_models_with_an_unexpected_body_is_bad_output(monkeypatch, http, make, env, answer):
+    monkeypatch.setenv(*env)
+    http(answer)
+    with pytest.raises(AdapterError) as caught:
+        make().list_models()
+    assert caught.value.code == "bad_output"
+
+
+@pytest.mark.parametrize("make,env", [(adapters.AnthropicAdapter, ("ANTHROPIC_API_KEY", ANTHROPIC_CANARY)),
+                                      (adapters.OpenAICompatibleAdapter, ("OPENAI_API_KEY", OPENAI_CANARY))])
+def test_list_models_timeout_is_typed(monkeypatch, http, make, env):
+    monkeypatch.setenv(*env)
+    http(requests.Timeout())
+    with pytest.raises(AdapterError) as caught:
+        make().list_models()
+    assert caught.value.code == "timeout"
+
+
+@pytest.mark.parametrize("stdout", ["[]", "5", '"text"', "null"])
+def test_claude_code_json_that_is_not_an_object_is_typed(cli, stdout):
+    adapter, _ = cli(stdout=stdout)
+    with pytest.raises(AdapterError) as caught:
+        call(adapter)
+    assert caught.value.code == "provider_unavailable"
+
+
+def test_redact_strips_password_env_values(monkeypatch):
+    """CONTEXT §13 passes DOJI_SMTP_PASSWORD by env (B9); it must never appear in an error either."""
+    monkeypatch.setenv("DOJI_SMTP_PASSWORD", "hunter2-not-real-pw")
+    assert adapters.redact("login failed for hunter2-not-real-pw") == "login failed for [redacted]"
