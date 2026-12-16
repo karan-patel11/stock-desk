@@ -116,7 +116,55 @@ def test_missing_settings(monkeypatch, capsys):
     monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
     monkeypatch.setenv("SLACK_CHANNEL_ID", "C0TEST")
     code, _ = run_main(["--once"], FakeSlack())
-    assert code == 1 and "SLACK_BOT_TOKEN" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert code == 1 and "SLACK_BOT_TOKEN is not set" in err and "scripts/slack-up.sh" in err
+
+
+def test_a_token_in_config_env_is_ignored_and_named_never_shown(monkeypatch, capsys):
+    """Rule 4: the token comes from the environment only; a copy in a file is not used and its value never shown."""
+    from stockdesk import common
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.setenv("SLACK_CHANNEL_ID", "C0TEST")
+    path = common.home() / "config.env"
+    path.write_text(f"SLACK_BOT_TOKEN={TOKEN}\n")
+    slack = FakeSlack()
+    code, _ = run_main(["--once"], slack)
+    captured = capsys.readouterr()
+    assert code == 1 and slack.calls == []                       # never used, not even tried
+    assert str(path) in captured.err and "is ignored" in captured.err
+    assert TOKEN not in captured.err + captured.out
+
+
+def _launcher(tmp_path, monkeypatch, keychain):
+    """Run scripts/slack-up.sh with stub `security` and Python commands on PATH."""
+    import subprocess
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    security = bin_dir / "security"
+    security.write_text("#!/bin/sh\n" + (f"echo '{keychain}'\n" if keychain else "exit 44\n"))
+    py = bin_dir / "fakepython"
+    py.write_text('#!/bin/sh\nif [ "$SLACK_BOT_TOKEN" = "' + TOKEN + '" ]; then echo token-ok; else echo token-bad; fi\n'
+                  'echo "args: $*"\n')
+    for f in (security, py):
+        f.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "PYTHON": str(py), "HOME": str(tmp_path)}
+    return subprocess.run(["bash", str(ROOT / "scripts" / "slack-up.sh"), "--once", "--dry-run"],
+                          env=env, capture_output=True, text=True, timeout=30)
+
+
+def test_launcher_passes_the_keychain_token_as_an_env_var_only(tmp_path, monkeypatch):
+    done = _launcher(tmp_path, monkeypatch, TOKEN)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[0] == "token-ok"
+    assert "narrator.py --once --dry-run" in done.stdout          # options reach the narrator
+    assert TOKEN not in done.stdout + done.stderr                  # the stub only says ok; nothing echoes it
+
+
+def test_launcher_without_a_keychain_item_says_how_to_add_one(tmp_path, monkeypatch):
+    done = _launcher(tmp_path, monkeypatch, None)
+    assert done.returncode == 1 and done.stdout == ""
+    assert 'no Slack token in your Keychain under "doji-slack"' in done.stderr
+    assert "security add-generic-password -s doji-slack" in done.stderr
 
 
 def test_fatal_slack_error_stops_with_message(env, capsys):

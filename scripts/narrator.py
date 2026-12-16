@@ -3,9 +3,12 @@
 
   python3 scripts/narrator.py [--interval 4] [--lookback-min 120] [--once] [--dry-run]
 
-- Polls conversations.history for the channel and conversations.replies for its active threads, with
-  SLACK_BOT_TOKEN and SLACK_CHANNEL_ID from ~/.stockdesk/config.env (or the environment). The token needs channels:history (groups:history for a
-  private channel) and the app must be in the channel.
+- Polls conversations.history for the channel and conversations.replies for its active threads. The bot token
+  comes ONLY from the SLACK_BOT_TOKEN environment variable (CLAUDE.md rule 4; DECISIONS A23): start it with
+  scripts/slack-up.sh, which reads the token from your Keychain item "doji-slack" and passes it to this process
+  alone. A token left in a config.env file is ignored, with a warning that names the file (never the value).
+  SLACK_CHANNEL_ID (not a secret) comes from the environment or config.env. The token needs channels:history
+  (groups:history for a private channel) and the app must be in the channel.
 - Speaks ONLY lines that start with "🔊 ", and each line once, in the order Slack posted them.
 - Speaks only messages posted after it started. --lookback-min is how far back it looks for thread parents,
   so replies in a run that began before the narrator started are still heard.
@@ -19,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import os
 import shutil
 import subprocess
 import sys
@@ -30,7 +34,7 @@ from typing import Any, Callable, Sequence
 import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))  # a repo checkout without pip install
-from stockdesk import common  # noqa: E402  (reads config.env; no other tool code is used)
+from stockdesk import common  # noqa: E402  (channel ID from config.env; no other tool code is used)
 
 API = "https://slack.com/api/"
 READ_METHODS = ("conversations.history", "conversations.replies")
@@ -40,8 +44,25 @@ FATAL = {"invalid_auth", "not_authed", "account_inactive", "token_revoked", "tok
 MAX_RETRIES = 3
 
 
+TOKEN_ENV = "SLACK_BOT_TOKEN"
+MISSING_TOKEN = ("SLACK_BOT_TOKEN is not set. Start the narrator with scripts/slack-up.sh (it reads the token from "
+                 "your Keychain item \"doji-slack\"), or export SLACK_BOT_TOKEN in this shell only.")
+
+
 class NarratorError(Exception):
     pass
+
+
+def bot_token() -> str:
+    """The token from the environment only. A copy in a config file is never used; its file is named as a warning."""
+    for path in common.config_files():
+        if common.read_config_env(path).get(TOKEN_ENV, "").strip():
+            print(f"narrator: warning: {path} holds {TOKEN_ENV}; it is ignored. Remove that line "
+                  "(the token belongs in your Keychain, read by scripts/slack-up.sh).", file=sys.stderr)
+    token = os.environ.get(TOKEN_ENV, "").strip()
+    if not token:
+        raise NarratorError(MISSING_TOKEN)
+    return token
 
 
 def voice_lines(text: str) -> list[str]:
@@ -176,9 +197,9 @@ def main(argv: Sequence[str] | None = None, *, get: Callable[..., Any] = request
     try:
         if args.interval < 2 or args.lookback_min < 0:
             raise NarratorError("--interval must be at least 2 seconds and --lookback-min at least 0")
-        token, channel = common.env("SLACK_BOT_TOKEN"), common.env("SLACK_CHANNEL_ID")
-        if not token or not channel:
-            raise NarratorError("set SLACK_BOT_TOKEN and SLACK_CHANNEL_ID in ~/.stockdesk/config.env (see config.env.example)")
+        token, channel = bot_token(), common.env("SLACK_CHANNEL_ID")
+        if not channel:
+            raise NarratorError("set SLACK_CHANNEL_ID in the environment or ~/.stockdesk/config.env (see config.env.example)")
         if args.dry_run:
             def speak(line: str) -> None:
                 print(f"🔊 {line}", flush=True)

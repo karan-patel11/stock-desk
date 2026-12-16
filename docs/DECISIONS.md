@@ -42,6 +42,7 @@
 | A20 | Precedent from SEC: `precedent --from-8k` uses every 8-K with item 2.02 (via `tags_8k`), the newest 40 (about ten years), reading SEC's older-filings pages back eleven years when the recent block is short, windows 5, 30, 90, 250; caller-supplied dates stay possible and stay unrated | DECIDED (15 Dec) |
 | A21 | Remy (news) keeps lowering confidence when its stance opposes the direction, even while headlines are unrated. A16's "never confidence" covers citations: unrated entries are not counted in the citation checks | DECIDED (15 Dec) |
 | A22 | SEC filings older than the submissions `recent` block are read from its older-filings pages (`filings.files`) whenever a connector's window reaches past `recent`; an unreadable page fails the call (source_unavailable), never a silently short list | DECIDED (15 Dec) |
+| A23 | Rule 4 exception, worded by Karan: "DOJI code never writes, reads or stores credentials. User-run launcher scripts in scripts/ may read a secret the user stored in their own Keychain or password manager, and pass it to DOJI only as an env var for that process. No DOJI code calls the Keychain." First use: `scripts/slack-up.sh` for the Slack narrator | DECIDED (15 Dec) |
 
 ## Research and signals (D1–D8, record file 11)
 | # | Decision | Status |
@@ -104,7 +105,10 @@ conflicts, to be resolved in the phase that touches them:
   CONTEXT §7) replaces them in B2.
 - Rule 9 (CLI error codes): B0 adds `bad_output` to `common.ERROR_CODES` for the engine only (a model reply that
   failed a schema or trust check; the engine draft already raised it). CLI tools still return only the four codes.
-- **OPEN, ask Karan:** `CLAUDE.md` rule 4 says no credential is ever stored in a file. `stockdesk init` writes
+- **RESOLVED 15 Dec (A23):** the narrator reads `SLACK_BOT_TOKEN` from the environment only, started by
+  `scripts/slack-up.sh` from the Keychain item `doji-slack`; a token in config.env is ignored with a warning, and
+  `doji doctor` fails on any credential-shaped value in DOJI files. No file held a token, and none was ever committed
+  (all refs, reflogs and unreachable commits checked). Original note: `CLAUDE.md` rule 4 says no credential is ever stored in a file. `stockdesk init` writes
   `~/.stockdesk/config.env` with `SEC_USER_AGENT` (not a credential), but `scripts/narrator.py` reads
   `SLACK_BOT_TOKEN` from that same file (`config.env.example` documents it). Not changed in B0. (The "`.env` is no
   longer read" line under Packaging below is still true for the tools.)

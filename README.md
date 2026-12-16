@@ -402,9 +402,11 @@ only messages posted after it started. It is read-only. It calls only `conversat
 `conversations.replies`, never posts, and never talks to the agents, so it does not bypass Switch.
 
 ```bash
-# in ~/.stockdesk/config.env: SLACK_BOT_TOKEN (xoxb-..., scope channels:history; the app must be in the channel) and SLACK_CHANNEL_ID
-python3 scripts/narrator.py --dry-run --once     # check the settings: prints instead of speaking
-python3 scripts/narrator.py                      # speaks with say (macOS) or espeak (Linux); Ctrl-C to stop
+# once: store the bot token (xoxb-..., scope channels:history; the app must be in the channel) in your Keychain
+security add-generic-password -s doji-slack -a "$USER" -w     # prompts for the token; it is not echoed
+# in ~/.stockdesk/config.env (not a secret): SLACK_CHANNEL_ID
+scripts/slack-up.sh --dry-run --once     # check the settings: prints instead of speaking
+scripts/slack-up.sh                      # speaks with say (macOS) or espeak (Linux); Ctrl-C to stop
 ```
 
 If neither `say` nor `espeak` is installed it stops with an error. It polls every 4 seconds (`--interval`) and backs off
@@ -541,7 +543,7 @@ src/stockdesk/data/agents/  instruction files, source of truth for the 4 agents 
 src/stockdesk/data/config/  peers.json sector_etf.json news_names.json (bundled defaults)
 src/stockdesk/data/templates/  desk-team.skeleton, mention-test.template.yaml
 tools/                      deprecated shims: python tools/<name>.py -> stockdesk <name>
-scripts/                    build_template.py (shim) smoke_live.sh warm_demo.sh narrator.py
+scripts/                    build_template.py (shim) smoke_live.sh warm_demo.sh narrator.py slack-up.sh
 docs/                       DECISIONS.md, Stage 0 runbook and results, desk run records, site/ (presentation page)
 tests/                      offline tests and synthetic fixtures
 ~/.stockdesk/               data home (not in the repo): config.env, evidence/, cache/, config/

@@ -16,6 +16,7 @@ If code, a real API or a provider's terms contradict these files: **stop and ask
 2. **Fail closed.** Missing or bad data returns "no data", "unexplained" or a typed error. Never fill gaps.
 3. **Research, not advice.** No buy/sell/hold, no price targets, no "will rise". Directions are only Bullish, Bearish or Neutral. Every verdict ends with "Research only, not financial advice."
 4. **No credentials stored, ever.** No keychain, file, database, log, URL or error text. Keys come from env vars or a per-session paste kept in memory.
+   Exception (Karan, 15 Dec 2026): DOJI code never writes, reads or stores credentials. User-run launcher scripts in scripts/ may read a secret the user stored in their own Keychain or password manager, and pass it to DOJI only as an env var for that process. No DOJI code calls the Keychain.
 5. **Code decides, the model writes.** Caps, verification, confidence, routing, alerts, scheduling and advice scans are plain code.
 6. **The controller is the only path between agents.** Agents never message each other directly; everything is an event.
 7. **Models have no tools.** Text in, text out. All data is fetched by code before a model speaks.
