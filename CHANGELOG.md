@@ -11,7 +11,7 @@
 ## 0.1.0 (2026-11-08)
 
 First packaged release. Install from git (not on PyPI):
-`pipx install git+https://github.com/karan-patel11/stock-desk`.
+`pipx install git+https://github.com/karan-patel11/doji`.
 
 ### Added
 - `stockdesk` command with one subcommand per tool: `fund`, `tech`, `news`, `precedent`, `verify`, `round`,

@@ -215,7 +215,7 @@ built, what is deferred and what is not done.
 
 ### Packaging (built 2026-11-08)
 
-- **Install channel: pipx from git.** `pipx install git+https://github.com/karan-patel11/stock-desk` gives one
+- **Install channel: pipx from git.** `pipx install git+https://github.com/karan-patel11/doji` gives one
   isolated `stockdesk` command. **No PyPI for v1**: nothing is published anywhere. If PyPI is wanted later, first check
   whether the name `stock-desk` is taken.
 - **One command, subcommands 1:1 with the tools.** Same arguments and the same JSON contract; `tools/<name>.py` stays

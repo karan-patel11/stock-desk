@@ -130,7 +130,7 @@ def check_executable() -> Check:
     if len(argv) == 1:
         return Check("stockdesk", "PASS", f"stockdesk {__version__}; template will call {text} ({how})")
     return Check("stockdesk", "WARN", f"stockdesk {__version__}; template would call {text} ({how})",
-                 "install with `pipx install git+https://github.com/<owner>/stock-desk` so a stockdesk executable exists")
+                 "install with `pipx install git+https://github.com/<owner>/doji` so a stockdesk executable exists")
 
 
 def check_home() -> Check:

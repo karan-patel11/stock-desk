@@ -35,7 +35,7 @@ The batch must measure the setup the README tells people to use. Every earlier l
 (`~/.stockdesk` did not exist on 24 Nov 2026).
 
 ```bash
-pipx install --force "git+https://github.com/karan-patel11/stock-desk@eval"
+pipx install --force "git+https://github.com/karan-patel11/doji@eval"
 ```
 
 ```bash
@@ -245,7 +245,7 @@ the table, with XOM reported separately as "thin ledger after CIK change", witho
 
 ## 6. Pre-run gate checklist (tick every box, then start run 1)
 
-- [ ] **Install:** `pipx install --force "git+https://github.com/karan-patel11/stock-desk@eval"` and `stockdesk init`
+- [ ] **Install:** `pipx install --force "git+https://github.com/karan-patel11/doji@eval"` and `stockdesk init`
   done; `stockdesk --version` recorded.
 - [ ] **Name check:** `python3 eval/check_news_names.py --home ~/.stockdesk` ends `PASS`, file identical to the eval copy.
 - [ ] **Doctor:** `stockdesk doctor` shows no FAIL, **`network_gdelt` PASS** (re-run right before run 1), and the

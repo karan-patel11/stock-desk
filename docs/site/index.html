@@ -288,7 +288,7 @@ footer p { color: var(--mist-soft); font-size: 14px; }
       <a href="#switch">Why Switch</a>
       <a href="#use">Use it</a>
     </nav>
-    <a class="btn ghost" href="https://github.com/karan-patel11/stock-desk" target="_blank" rel="noopener">GitHub</a>
+    <a class="btn ghost" href="https://github.com/karan-patel11/doji" target="_blank" rel="noopener">GitHub</a>
   </div>
 </header>
 
@@ -440,7 +440,7 @@ footer p { color: var(--mist-soft); font-size: 14px; }
     <div class="section-head">
       <p class="eyebrow">A real run · r-20261107-05 · 7 Nov 2026</p>
       <h2>About seven minutes in #desk-nke.</h2>
-      <p class="lede">Excerpts from the actual Slack thread. Every number below is in the run's ledger. <a href="https://github.com/karan-patel11/stock-desk/blob/main/docs/desk-run-nke-2.md" target="_blank" rel="noopener">Read the full run record</a>. Each outlook is the chief's own judgment from the verified evidence, not a vote of the analysts' stances, so it can differ from one analyst: for the long term, technical was bearish, fundamental neutral, and the chief called it Neutral.</p>
+      <p class="lede">Excerpts from the actual Slack thread. Every number below is in the run's ledger. <a href="https://github.com/karan-patel11/doji/blob/main/docs/desk-run-nke-2.md" target="_blank" rel="noopener">Read the full run record</a>. Each outlook is the chief's own judgment from the verified evidence, not a vote of the analysts' stances, so it can differ from one analyst: for the long term, technical was bearish, fundamental neutral, and the chief called it Neutral.</p>
     </div>
     <div class="thread">
       <div class="msg"><div class="av h"><svg aria-hidden="true"><use href="#i-you"/></svg></div><div><div class="who">Karan <span>11:31 PM</span></div><div class="body"><span class="mono">@desk-chief analyze NKE</span></div></div></div>
@@ -539,14 +539,14 @@ footer p { color: var(--mist-soft); font-size: 14px; }
 
     <div class="howto" id="panel-setup" role="tabpanel" aria-labelledby="tab-setup" hidden>
       <div class="how"><span class="n">1</span><div><h4>Get the code</h4><p>Python 3.11 or newer. Tests run offline and must pass.</p>
-        <div class="cmd"><pre>git clone https://github.com/karan-patel11/stock-desk.git && cd stock-desk
+        <div class="cmd"><pre>git clone https://github.com/karan-patel11/doji.git && cd doji
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt && pytest -q</pre><button class="copybtn" type="button">Copy</button></div></div></div>
       <div class="how"><span class="n">2</span><div><h4>Add your SEC contact</h4><p>Copy <code>.env.example</code> to <code>.env</code> and set <code>SEC_USER_AGENT</code> to an app name and your real email. SEC requires it; the tools refuse the placeholder. Then check every data source once.</p>
         <div class="cmd"><pre>cp .env.example .env
 scripts/smoke_live.sh NKE</pre><button class="copybtn" type="button">Copy</button></div></div></div>
       <div class="how"><span class="n">3</span><div><h4>Run Switch and connect Slack</h4><p>In Switch Console, choose "Run a server on this computer", then connect Slack with Switch's Slack guide (Socket Mode). Note the connection's name.</p></div></div>
-      <div class="how"><span class="n">4</span><div><h4>Load the desk template</h4><p>Templates → Import template → choose <code>switch/desk-team.template.yaml</code> → Save → Use template. Fill in the ticker, the absolute path of this folder, the venv Python (<code>…/stock-desk/.venv/bin/python</code>) and your Slack connection, then Create all.</p></div></div>
+      <div class="how"><span class="n">4</span><div><h4>Load the desk template</h4><p>Templates → Import template → choose <code>switch/desk-team.template.yaml</code> → Save → Use template. Fill in the ticker, the absolute path of this folder, the venv Python (<code>…/doji/.venv/bin/python</code>) and your Slack connection, then Create all.</p></div></div>
       <div class="how"><span class="n">5</span><div><h4>Check each agent's instructions</h4><p>Open each desk agent in Switch Console (Your Agents → the agent → Agent settings). If its instructions still show <code>{python}</code> or <code>{stockdesk_home}</code>, copy the filled-in text and paste it over the box, then Save. For desk-chief, from the repo folder:</p>
         <div class="cmd"><pre>python3 -c 'import sys; t = open(f"agents/{sys.argv[1]}.md").read(); print(t.replace("$STOCKDESK_HOME", sys.argv[2]).replace("$STOCKDESK_PY", sys.argv[3]), end="")' chief "$(pwd)" "$(pwd)/.venv/bin/python" | pbcopy</pre><button class="copybtn" type="button">Copy</button></div>
         <p class="note">Repeat with fundamental, technical and sentiment. On our Switch Console (0.40.1) the template left those placeholders unfilled. <code>pbcopy</code> is macOS-only; on Linux, end the command with <code>| xclip -selection clipboard</code> (or <code>| wl-copy</code> on Wayland).</p></div></div>
@@ -567,7 +567,7 @@ scripts/smoke_live.sh NKE</pre><button class="copybtn" type="button">Copy</butto
     <div class="section-head">
       <p class="eyebrow">Known limits</p>
       <h2>What it does not do yet.</h2>
-      <p class="lede">Every limit is written down in <a href="https://github.com/karan-patel11/stock-desk/blob/main/docs/DECISIONS.md" target="_blank" rel="noopener">DECISIONS.md</a>, next to the audit that found it.</p>
+      <p class="lede">Every limit is written down in <a href="https://github.com/karan-patel11/doji/blob/main/docs/DECISIONS.md" target="_blank" rel="noopener">DECISIONS.md</a>, next to the audit that found it.</p>
     </div>
     <div class="limits">
       <div><h4>Sentiment is unweighted</h4><p>One 90-day GDELT tone over every matching article. Tone weighted by source was designed and deferred: GDELT gives no per-article tone.</p></div>
@@ -582,7 +582,7 @@ scripts/smoke_live.sh NKE</pre><button class="copybtn" type="button">Copy</butto
 <footer>
   <div class="wrap">
     <div><a class="brand" href="#top">Stock Desk</a><p><a href="https://karan-patel11.github.io/QuantEra-AI/" target="_blank" rel="noopener">Part of QuantEra AI Research Lab</a></p></div>
-    <p><a href="https://github.com/karan-patel11/stock-desk" target="_blank" rel="noopener">github.com/karan-patel11/stock-desk</a> · Research only, not financial advice.</p>
+    <p><a href="https://github.com/karan-patel11/doji" target="_blank" rel="noopener">github.com/karan-patel11/doji</a> · Research only, not financial advice.</p>
   </div>
 </footer>
 

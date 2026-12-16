@@ -233,7 +233,7 @@ See `docs/SCENARIOS_AND_THEORIES.md`. In short:
 
 | Item | Where | State |
 |---|---|---|
-| Repo | github.com/karan-patel11/stock-desk, `main` (16 Nov) | 361 tests pass |
+| Repo | github.com/karan-patel11/doji, `main` (16 Nov) | 361 tests pass |
 | News gate (`move.py`, `tags_8k.json`) | Karan's Mac, branch `feat/news-gate` | 384 tests; **not pushed** |
 | Roundtable frontend v0 (`web/spaces*`, 14-type contract) | Karan's Mac | Not on GitHub |
 | Engine drafts (events, adapters, trust) | `doji-engine-draft.patch` | Compiles; **untested**. `trust.py` text-matching fact binding is superseded by typed claims (C1); keep the event log and adapters |
