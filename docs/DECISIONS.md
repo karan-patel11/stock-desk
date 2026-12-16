@@ -43,6 +43,7 @@
 | A21 | Remy (news) keeps lowering confidence when its stance opposes the direction, even while headlines are unrated. A16's "never confidence" covers citations: unrated entries are not counted in the citation checks | DECIDED (15 Dec) |
 | A22 | SEC filings older than the submissions `recent` block are read from its older-filings pages (`filings.files`) whenever a connector's window reaches past `recent`; an unreadable page fails the call (source_unavailable), never a silently short list | DECIDED (15 Dec) |
 | A23 | Rule 4 exception, worded by Karan: "DOJI code never writes, reads or stores credentials. User-run launcher scripts in scripts/ may read a secret the user stored in their own Keychain or password manager, and pass it to DOJI only as an env var for that process. No DOJI code calls the Keychain." First use: `scripts/slack-up.sh` for the Slack narrator | DECIDED (15 Dec) |
+| A24 | Precedent repeats: an item-2.02 8-K reaching the market within 10 sessions of the previous item-2.02 8-K is the same event. The event keeps the earliest filing (its session, URL and acceptance time); its evidence locator and `filings` list every merged accession. The 40 are distinct events, and SEC is read further back (to sixteen years, once) when eleven years hold fewer. Filings before the price history are skipped with a warning | DECIDED (Karan, 15 Dec) |
 
 ## Research and signals (D1–D8, record file 11)
 | # | Decision | Status |

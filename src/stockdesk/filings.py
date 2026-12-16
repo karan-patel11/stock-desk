@@ -11,9 +11,18 @@ Each part is stored as plain text under <home>/filings/<CIK>/<accession>/<part>.
 checked against exactly what was read (quote_in). Item 1A not found is no_data; segments not found is listed in
 data.unavailable.
 
-How a section is found (UNVERIFIED across filers: tested on synthetic 10-K HTML only): the document's text is
-taken with html.parser; every "Item 1A ... Risk Factors" heading is a candidate start, the next "Item 1B" or
-"Item 2" heading after it the end, and the longest candidate wins (the table of contents gives short ones).
+How a section is found (UNVERIFIED across filers: synthetic 10-K HTML modelled on NKE's 2026 10-K, and that
+10-K live): the document's text is taken with html.parser.
+- Item 1A: a start is a line holding only the heading ("ITEM 1A. RISK FACTORS", optionally split over two lines or
+  followed by a page number), so a cross-reference sentence such as "see Item 1A. Risk Factors, for ..." never
+  starts the section. The end is the next "Item 1B", "Item 1C" or "Item 2" heading line. The longest candidate wins
+  (the table of contents gives short ones). Page furniture at the very end (a "Table of Contents" link, a
+  "FORM 10-K 23" footer, a bare page number) is trimmed.
+- segments: the segment note in the financial statements. A start is a heading line naming segment information,
+  segment reporting or reportable segments that is either labelled as a note ("NOTE 15 — SEGMENT INFORMATION",
+  "15. Segment Information") or comes after the Item 8 heading. A segment heading before Item 8 (MD&A's pointer,
+  "SEGMENT INFORMATION / See Note 15 ...") is never the note. Labelled notes are preferred; the end is the next
+  note or item heading.
 """
 from __future__ import annotations
 
@@ -35,9 +44,13 @@ FILING_TTL = 30 * 86400.0   # a filed document never changes
 MIN_SECTION = 2000          # characters; anything shorter is a table-of-contents line, not the section
 MAX_SECTION = 400_000
 _DASH = r"[\s.\-–—:]*"
-ITEM_1A = re.compile(r"\bitem\s*1a" + _DASH + r"risk\s+factors", re.IGNORECASE)
-ITEM_1A_END = re.compile(r"\bitem\s*(?:1b|1c|2)\b" + _DASH, re.IGNORECASE)
+ITEM_1A = re.compile(r"^[ \t]*item\s*1a" + _DASH + r"risk\s+factors[ \t.]*(?:\d{1,3}[ \t]*)?$",
+                     re.IGNORECASE | re.MULTILINE)
+ITEM_1A_END = re.compile(r"^[ \t]*item\s*(?:1b|1c|2)\b[^\n]{0,80}$", re.IGNORECASE | re.MULTILINE)
+ITEM_8 = re.compile(r"^[ \t]*item\s*8\b[^\n]{0,80}$", re.IGNORECASE | re.MULTILINE)
 SEGMENTS = re.compile(r"\b(?:segment\s+information|segment\s+reporting|reportable\s+segments)\b", re.IGNORECASE)
+NOTE_LABEL = re.compile(r"^[ \t]*(?:note\s+\d{1,2}\b|\d{1,2}\.[ \t])", re.IGNORECASE)
+FURNITURE = re.compile(r"^(?:table\s+of\s+contents|.{0,40}\bform\s+10-k\b.{0,10}|page\s+\d+|\d{1,3})$", re.IGNORECASE)
 ITEM_ANY = re.compile(r"\n\s*item\s*\d{1,2}[a-c]?\b" + _DASH, re.IGNORECASE)
 NOTE_HEADING = re.compile(r"\n\s*(?:note\s+\d+|\d{1,2}\.\s+[A-Z][A-Za-z ,&]{3,60}\n)", re.IGNORECASE)
 _BLOCK = {"p", "div", "br", "tr", "li", "table", "h1", "h2", "h3", "h4", "h5", "h6", "section", "td"}
@@ -75,12 +88,24 @@ def html_text(html: str) -> str:
     return re.sub(r"\n\s*\n+", "\n\n", text).strip()
 
 
+def _trim(text: str, start: int, end: int) -> int:
+    """Move end back past trailing page furniture lines (Table of Contents links, 10-K footers, page numbers)."""
+    while end > start:
+        line_start = text.rfind("\n", start, end - 1) + 1
+        line = text[line_start:end].strip()
+        if line and not FURNITURE.match(line):
+            break
+        end = line_start if line_start > start else start
+    return end
+
+
 def _longest(text: str, starts: list[re.Match], end_at) -> tuple[int, int] | None:
     best = None
     for start in starts:
         end = end_at(start.end())
         if end is None:
             continue
+        end = _trim(text, start.start(), end)
         if best is None or end - start.start() > best[1] - best[0]:
             best = (start.start(), end)
     if best is None or best[1] - best[0] < MIN_SECTION:
@@ -92,7 +117,11 @@ def item_1a(text: str) -> tuple[int, int] | None:
     def end_at(pos: int) -> int | None:
         match = ITEM_1A_END.search(text, pos)
         return match.start() if match else None
-    return _longest(text, list(ITEM_1A.finditer(text)), end_at)
+    span = _longest(text, list(ITEM_1A.finditer(text)), end_at)
+    if span is None:
+        return None
+    start = span[0] + len(text[span[0]:span[1]]) - len(text[span[0]:span[1]].lstrip())   # the heading line itself
+    return start, span[1]
 
 
 def _heading_line(text: str, match: re.Match) -> bool:
@@ -102,11 +131,36 @@ def _heading_line(text: str, match: re.Match) -> bool:
     return len(text[start:end if end != -1 else len(text)].strip()) <= 100
 
 
+def _line_start(text: str, pos: int) -> int:
+    return text.rfind("\n", 0, pos) + 1
+
+
 def segments(text: str) -> tuple[int, int] | None:
     def end_at(pos: int) -> int | None:
         stops = [m.start() for m in (NOTE_HEADING.search(text, pos), ITEM_ANY.search(text, pos)) if m]
         return min(stops) if stops else min(len(text), pos + 60_000)
-    return _longest(text, [m for m in SEGMENTS.finditer(text) if _heading_line(text, m)], end_at)
+
+    def item8_section(m: re.Match) -> bool:   # the real Item 8 heading, not its table-of-contents line
+        nxt = ITEM_ANY.search(text, m.end())
+        return (nxt.start() if nxt else len(text)) - m.start() >= MIN_SECTION
+    item8 = [m.start() for m in ITEM_8.finditer(text) if item8_section(m)]
+    statements = item8[-1] if item8 else None
+    labelled, after_item8 = [], []
+    for m in SEGMENTS.finditer(text):
+        if not _heading_line(text, m):
+            continue
+        line = _line_start(text, m.start())
+        prior = _line_start(text, max(line - 1, 0))   # "Note 15" on its own line, the title on the next
+        if NOTE_LABEL.match(text[line:m.start()]) or (text[prior:line].strip() and
+                                                       NOTE_LABEL.match(text[prior:line]) and
+                                                       len(text[prior:line].strip()) <= 12):
+            labelled.append(m)
+        elif statements is not None and m.start() > statements:
+            after_item8.append(m)
+    span = _longest(text, labelled, end_at) or _longest(text, after_item8, end_at)
+    if span is None:
+        return None
+    return _line_start(text, span[0]), span[1]   # include the note label on the heading line
 
 
 def _norm(text: str) -> str:

@@ -441,3 +441,140 @@ def test_an_odd_older_page_name_is_refused_before_any_request(paged, run_id):
     with pytest.raises(ToolError, match="unexpected older-filings entry"):
         deals.main(["TSTCO", "--days", "1825", "--run", run_id])
     assert not any("evil" in u for u in paged["calls"])
+
+
+# ---------------- breaks found by the live NKE run (15 Dec): synthetic copies of the layouts, no fetched text ----
+
+FILLER = " ".join(["Changes in input costs and freight rates could lower the margins of our products."] * 50)
+MDNA = " ".join(["Revenues by region moved with currency and wholesale demand during the fiscal year."] * 60)
+NOTE = " ".join(["The chief operating decision maker reviews revenue and earnings before interest by region."] * 30)
+FOOTER = "<p>2026 FORM 10-K 23</p><p>Table of Contents</p>"
+NKE_SHAPED = f"""<html><body>
+<table><tr><td>ITEM 1A.</td><td>Risk Factors</td><td>8</td></tr>
+<tr><td>ITEM 1B.</td><td>Unresolved Staff Comments</td><td>24</td></tr><tr><td>ITEM 8.</td><td>Financial Statements</td></tr></table>
+<p>ITEM 1. BUSINESS</p><p>We design and sell athletic footwear. See</p>
+<p>Item 1A. Risk Factors, for additional discussion of how sourcing could affect our business.</p><p>{FILLER}</p>
+<p>ITEM 1A. RISK FACTORS</p><p>Special Note Regarding Forward-Looking Statements</p><p>{RISK}</p>{FOOTER}
+<p>Our shares could fall if we miss expectations, as described in Item 2. Properties of other filings.</p>
+<p>{RISK}</p>{FOOTER}
+<p>ITEM 1B. UNRESOLVED STAFF COMMENTS</p><p>None.</p>
+<p>ITEM 7. MANAGEMENT'S DISCUSSION AND ANALYSIS</p>
+<p>SEGMENT INFORMATION</p><p>See Note 15 — Segment Information in the accompanying Notes for a description of our
+segments.</p><p>{MDNA}</p>
+<p>ITEM 8. FINANCIAL STATEMENTS AND SUPPLEMENTARY DATA</p>
+<p>NOTES TO CONSOLIDATED FINANCIAL STATEMENTS</p><p>Note 15</p><p>Segment Information</p><p>Note 16</p><p>Leases</p>
+<p>NOTE 15 — SEGMENT INFORMATION</p><p>{NOTE}</p><p>{SEGMENT}</p><p>7,540</p><p>2026 FORM 10-K 87</p><p>Table of Contents</p>
+<p>NOTE 16 — COMMITMENTS AND CONTINGENCIES</p><p>None material.</p></body></html>"""
+
+
+def tenk(world, html):
+    world["routes"][filings.DOC_URL.format(cik=int(CIK), acc="000123456726000008", doc=DOC)] = html
+
+
+def test_item_1a_skips_a_cross_reference_and_starts_at_the_heading(world, run_id):
+    tenk(world, NKE_SHAPED)
+    _, _, data = filings.main(["TSTCO", "--run", run_id])
+    risk = filings.read_part(data["cik"], data["accession"], "item_1a")
+    assert risk.startswith("ITEM 1A. RISK FACTORS\n")
+    assert "for additional discussion" not in risk and "input costs and freight" not in risk   # Item 1 left out
+    assert "as described in Item 2. Properties" in risk          # a mention inside Item 1A does not end it
+    assert "UNRESOLVED" not in risk
+    assert not risk.rstrip().endswith(("Table of Contents", "FORM 10-K 23"))   # page furniture trimmed at the end
+
+
+def test_item_1a_with_only_cross_references_is_no_data(world, run_id):
+    tenk(world, NKE_SHAPED.replace("<p>ITEM 1A. RISK FACTORS</p>", "<p>Risks</p>"))
+    with pytest.raises(ToolError) as caught:
+        filings.main(["TSTCO", "--run", run_id])
+    assert caught.value.code == "no_data"
+
+
+def test_segments_is_the_note_not_the_mdna_pointer(world, run_id):
+    tenk(world, NKE_SHAPED)
+    _, _, data = filings.main(["TSTCO", "--run", run_id])
+    seg = filings.read_part(data["cik"], data["accession"], "segments")
+    assert seg.startswith("NOTE 15 — SEGMENT INFORMATION\n")
+    assert "chief operating decision maker" in seg and "7,540" in seg
+    assert "See Note 15" not in seg and "currency and wholesale" not in seg and "COMMITMENTS" not in seg
+    assert not seg.rstrip().endswith("Table of Contents")
+
+
+def test_segments_after_item_8_without_a_note_label_still_counts(world, run_id):
+    tenk(world, NKE_SHAPED.replace("<p>NOTE 15 — SEGMENT INFORMATION</p>", "<p>Segment Reporting</p>"))
+    _, _, data = filings.main(["TSTCO", "--run", run_id])
+    seg = filings.read_part(data["cik"], data["accession"], "segments")
+    assert seg.startswith("Segment Reporting\n") and "chief operating decision maker" in seg
+
+
+def test_a_segment_heading_only_in_mdna_is_unavailable(world, run_id):
+    tenk(world, NKE_SHAPED.split("<p>ITEM 8.")[0] + "</body></html>")
+    _, _, data = filings.main(["TSTCO", "--run", run_id])
+    assert "segments" not in data["parts"] and data["unavailable"][0]["part"] == "segments"
+
+
+def with_repeats(rows, days=5):
+    """NKE's layout: a second 8-K with item 2.02 a few days after each earnings release."""
+    out = []
+    for r in rows:
+        out.append(r)
+        if "2.02" in r[2]:
+            stamp = datetime.strptime(r[1][:10], "%Y-%m-%d") + pd.Timedelta(days=days)
+            out.append((r[0], stamp.strftime("%Y-%m-%d") + "T20:30:00.000Z", "2.02;9.01", "", ""))
+    return out
+
+
+def test_a_repeat_2_02_within_10_sessions_is_the_same_event(world, run_id):
+    rows = with_repeats(FILINGS) + [("8-K", "2025-10-20T20:30:00.000Z", "2.02", "", "")]   # 14 sessions later
+    world["routes"][fund.SUBMISSIONS_URL.format(cik=CIK10)] = submissions(rows)
+    _, _, data = precedent.main(["TSTCO", "--from-8k", "--run", run_id])
+    days = [e["date"] for e in data["events"]]
+    assert len(days) == 7 and days[:2] == ["2024-06-28", "2024-09-26"]   # earliest filing kept; 6 merged + 1 alone
+    assert days[-1] == "2025-10-21"                                        # beyond 10 sessions: its own event
+    first = data["events"][0]
+    assert len(first["filings"]) == 2 and len(data["events"][-1]["filings"]) == 1
+    entry = common.read_evidence(run_id, first["id"])
+    assert entry["available_at"] == "2024-06-27T20:05:00Z"                # the earliest filing's acceptance
+    assert first["filings"][1] in entry["locator"] and "same event (A24" in entry["locator"]
+    assert data["summary"]["5"]["n"] == 7
+
+
+def test_merging_follows_trading_sessions_not_calendar_days(world, run_id):
+    filing = lambda stamp: {"accepted": stamp, "accession": stamp, "url": "u", "codes": ["2.02"]}
+    sessions = SESSIONS[-40:]
+    tenth, eleventh = sessions[10], sessions[11]
+    early = precedent.earnings_events([filing("2001-01-02T14:00:00.000Z")], sessions)
+    assert early[0] == [] and "no trading session within 7 days" in early[2][0]   # before the price history
+    pairs, by_session, _ = precedent.earnings_events(
+        [filing(sessions[0] + "T14:00:00.000Z"), filing(tenth + "T14:00:00.000Z"),
+         filing(sessions[25] + "T14:00:00.000Z"), filing(sessions[25 + 11] + "T14:00:00.000Z")], sessions)
+    assert [p[0] for p in pairs] == [sessions[0], sessions[25], sessions[36]]
+    assert [m["session"] for m in by_session[sessions[0]]["merged"]] == [tenth]
+    assert eleventh not in by_session
+
+
+def test_repeats_do_not_shrink_precedent_below_40_distinct_events(paged, run_id):
+    sub = json.loads(paged["routes"][fund.SUBMISSIONS_URL.format(cik=CIK10)])
+    recent = with_repeats(quarterly_earnings(2024, 2026)[:-1])
+    sub["filings"]["recent"] = json.loads(submissions(recent))["filings"]["recent"]
+    paged["routes"][fund.SUBMISSIONS_URL.format(cik=CIK10)] = json.dumps(sub)
+    page1 = "https://data.sec.gov/submissions/CIK0001234567-submissions-001.json"
+    paged["routes"][page1] = json.dumps(_columns(with_repeats(quarterly_earnings(2016, 2023))))
+    _, _, data = precedent.main(["TSTCO", "--from-8k", "--run", run_id])
+    days = [e["date"] for e in data["events"]]
+    assert len(days) == 40 and days[0].startswith("2016-10") and days[-1].startswith("2026-07")
+    assert all(len(e["filings"]) == 2 for e in data["events"])
+
+
+def test_precedent_reads_further_back_when_eleven_years_hold_fewer_than_40(paged, run_id, monkeypatch):
+    page1 = "https://data.sec.gov/submissions/CIK0001234567-submissions-001.json"
+    sparse = [r for r in quarterly_earnings(2016, 2023) if r[1][:4] not in ("2018", "2019")]   # 8 quarters missing
+    paged["routes"][page1] = json.dumps(_columns(sparse))
+    longer = [d.strftime("%Y-%m-%d") for d in pd.bdate_range(end="2026-11-04", periods=4300)]   # back to 2010
+    rng = np.random.default_rng(5)
+    make = lambda c: pd.DataFrame({"Close": c}, index=longer)
+    prices = {t: make(100 * np.exp(np.cumsum(rng.normal(0, 0.01, len(longer))))) for t in ("TSTCO", "SPY", "XLY")}
+    monkeypatch.setattr(common, "fetch_prices", lambda t, **k: (prices[t], "2026-11-04T22:00:00Z"))
+    _, _, data = precedent.main(["TSTCO", "--from-8k", "--run", run_id])
+    days = [e["date"] for e in data["events"]]
+    assert len(days) == 40 and days[0] < "2016-01-01"                     # reached into page 002 (2008-2015)
+    assert pages_read(paged) == ["CIK0001234567-submissions-001.json", "CIK0001234567-submissions-002.json"]

@@ -15,9 +15,12 @@ opened source pages for each event date; missing ones are reported in data.warni
 
 --from-8k takes the events from SEC instead of the caller: every Form 8-K carrying item 2.02 (Results of Operations,
 labelled by config/tags_8k.json through move.py, never a second copy of the rules), its event date the session the
-market first saw it (acceptance time UTC -> New York, at or after the 16:00 close -> next session). Default windows
-5,30,90,250; at most MAX_8K_EVENTS, the most recent. Those event dates are T1 entries, so the returns and excess
-returns derived from them are T2 (DECISIONS A15).
+market first saw it (acceptance time UTC -> New York, at or after the 16:00 close -> next session). An item-2.02
+8-K reaching the market within MERGE_SESSIONS sessions of the previous one is the same event (DECISIONS A24): the
+event keeps the earliest filing, and its evidence lists every merged accession. Default windows 5,30,90,250; at most
+MAX_8K_EVENTS distinct events, the most recent; SEC is read further back (EARNINGS_MAX_LOOKBACK_DAYS) when the first
+lookback holds fewer. Those event dates are T1 entries, so the returns and excess returns derived from them are T2
+(DECISIONS A15).
 """
 from __future__ import annotations
 
@@ -34,6 +37,8 @@ MAX_EVENTS = 12
 MAX_8K_EVENTS = 40       # ASSUMED: about ten years of quarterly results; D3 shows n < 30 as cases, never as a signal
 EARNINGS_ITEM = "2.02"
 EARNINGS_LOOKBACK_DAYS = 11 * 366   # 40 quarters plus a year of slack
+EARNINGS_MAX_LOOKBACK_DAYS = 16 * 366   # read further back once if 11 years hold fewer than 40 distinct events
+MERGE_SESSIONS = 10      # DECISIONS A24: an item-2.02 8-K within 10 sessions of the previous one is the same event
 MAX_WINDOW = 250  # about one trading year: the long-horizon precedent window
 CONVENTION = ("day 0 = first session on/after the event date; base = close of the prior session; "
               "window N = close N sessions after the base; excess = stock return - ETF return")
@@ -70,11 +75,12 @@ def event_returns(stock, etf, event: str, window: int) -> dict[str, Any] | str:
             "stock_return": stock_ret, "etf_return": etf_ret, "excess": stock_ret - etf_ret}
 
 
-def earnings_filings(ticker: str, today_text: str) -> list[dict[str, Any]]:
-    """8-K filings carrying item 2.02, newest MAX_8K_EVENTS, from SEC submissions (labels via move.py). SEC's
-    older-filings pages are read back EARNINGS_LOOKBACK_DAYS, enough for MAX_8K_EVENTS quarterly results."""
+def earnings_filings(ticker: str, today_text: str, lookback_days: int = EARNINGS_LOOKBACK_DAYS) -> list[dict[str, Any]]:
+    """Every 8-K carrying item 2.02 accepted in the last lookback_days, oldest first, from SEC submissions (labels
+    via move.py), reading SEC's older-filings pages as far back as that needs. Not yet merged or capped: repeat
+    filings are merged into events against trading sessions (earnings_events)."""
     tags = move.load_tags()
-    since = (datetime.strptime(today_text, "%Y-%m-%d") - timedelta(days=EARNINGS_LOOKBACK_DAYS)).strftime("%Y-%m-%d")
+    since = (datetime.strptime(today_text, "%Y-%m-%d") - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
     cik, rows, _url, _at = move._filings(ticker, since=since)
     out = []
     for r in rows:
@@ -90,24 +96,40 @@ def earnings_filings(ticker: str, today_text: str) -> list[dict[str, Any]]:
     if not out:
         raise ToolError("no_data", f"no 8-K item {EARNINGS_ITEM} filings for {ticker} since {since}")
     out.sort(key=lambda f: (f["accepted_utc"], f["accession"]))
-    return out[-MAX_8K_EVENTS:]
+    return out
 
 
-def earnings_events(filings: list[dict[str, Any]], sessions: list[str]
+def earnings_events(filings: list[dict[str, Any]], sessions: list[str], limit: int = MAX_8K_EVENTS
                     ) -> tuple[list[tuple[str, str]], dict[str, dict[str, Any]], list[str]]:
-    """(event session, filing URL) pairs, the filing behind each session (the earliest accepted if two share one),
-    and warnings for filings the market had not seen by the last session."""
+    """(event session, filing URL) pairs for the newest `limit` distinct events, the filing behind each session, and
+    warnings for filings the market had not seen by the last session.
+
+    A filing whose reaction session is within MERGE_SESSIONS sessions of the previous filing's joins that event
+    (DECISIONS A24): the event keeps the earliest filing (its session, URL and acceptance time) and lists the later
+    ones under "merged" as {accession, accepted, session}."""
     tags = move.load_tags()
-    by_session: dict[str, dict[str, Any]] = {}
+    index = {s: i for i, s in enumerate(sessions)}
+    groups: list[dict[str, Any]] = []
+    previous: int | None = None
     skipped = []
     for f in filings:
         session, local = move.reaction_session(f["accepted"], sessions, tags)
         if session is None:
             skipped.append(f"8-K {f['accession']} reached the market after the last session in the price data")
             continue
-        if session not in by_session:
-            by_session[session] = {**f, "accepted_local": local}
-    pairs = [(s, by_session[s]["url"]) for s in sorted(by_session)]
+        if (datetime.strptime(session, "%Y-%m-%d") - datetime.strptime(local[:10], "%Y-%m-%d")).days > 7:
+            # before the price history starts (reaction_session would hand back the first session): not an event
+            skipped.append(f"8-K {f['accession']} ({local[:10]}) has no trading session within 7 days in the price data")
+            continue
+        at = index[session]
+        if previous is not None and at - previous <= MERGE_SESSIONS:
+            groups[-1]["merged"].append({"accession": f["accession"], "accepted": local, "session": session})
+        else:
+            groups.append({**f, "accepted_local": local, "session": session, "merged": []})
+        previous = at
+    groups = groups[-limit:] if limit else groups
+    by_session = {g["session"]: g for g in groups}
+    pairs = [(g["session"], g["url"]) for g in groups]
     return pairs, by_session, skipped
 
 
@@ -132,7 +154,7 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
         if args.urls is not None:
             raise ToolError("bad_input", "--urls goes with --dates; --from-8k links each event to its SEC filing")
         filings = earnings_filings(ticker, today_text)
-        dates = sorted({f["accepted_utc"][:10] for f in filings})
+        dates = sorted({f["accepted_utc"][:10] for f in filings})   # bounds only; events are set after merging
     else:
         dates = [common.parse_date(d) for d in parse_list(args.dates, "--dates")]
         if len(set(dates)) != len(dates):
@@ -187,6 +209,18 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
     sessions = sorted(set(stock_close.index) & set(etf_close.index))
     if args.from_8k:
         pairs, sec_events, skipped = earnings_events(filings, sessions)
+        if len(pairs) < MAX_8K_EVENTS:   # read further back once: fewer than 40 distinct events in the first lookback
+            older = earnings_filings(ticker, today_text, EARNINGS_MAX_LOOKBACK_DAYS)
+            if older[0]["accepted_utc"] < filings[0]["accepted_utc"]:
+                filings = older
+                start = (datetime.strptime(filings[0]["accepted_utc"][:10], "%Y-%m-%d")
+                         - timedelta(days=14)).strftime("%Y-%m-%d")
+                stock_frame, stock_at = common.fetch_prices(ticker, start=start, auto_adjust=True)
+                etf_frame, etf_at = common.fetch_prices(etf, start=start, auto_adjust=True)
+                stock_close, etf_close = stock_frame["Close"], etf_frame["Close"]
+                retrieved_at = min(stock_at, etf_at)
+                sessions = sorted(set(stock_close.index) & set(etf_close.index))
+                pairs, sec_events, skipped = earnings_events(filings, sessions)
         warnings.extend(skipped)
         if not pairs:
             raise ToolError("no_data", f"no 8-K item {EARNINGS_ITEM} filing for {ticker} falls inside the price history")
@@ -194,10 +228,12 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
     for event, url in pairs:
         if args.from_8k:
             f = sec_events[event]
+            merged = "".join(f"; merged as the same event (A24, within {MERGE_SESSIONS} sessions): accession "
+                             f"{m['accession']}, accepted {m['accepted']}, session {m['session']}" for m in f["merged"])
             event_id = record(f"Earnings 8-K (item {EARNINGS_ITEM}) reaction session for {ticker}", event, "date", event,
                               move.SEC_SOURCE, url,
                               f"accession {f['accession']}, accepted {f['accepted_local']} (SEC stamp {f['accepted']} "
-                              f"UTC); 16:00 New York cutoff; items {';'.join(f['codes'])}",
+                              f"UTC); 16:00 New York cutoff; items {';'.join(f['codes'])}{merged}",
                               tier="T1", available_at=f["accepted_utc"])
         else:
             if url is None:
@@ -207,6 +243,9 @@ def main(argv: Sequence[str], today: date | None = None) -> tuple[str | None, li
                               url or "none supplied", "event date as given to precedent.py",
                               tier="unrated")  # a date the caller read on a web page, not market data
         row: dict[str, Any] = {"date": event, "id": event_id, "url": url, "windows": {}, "skipped": {}}
+        if args.from_8k:
+            f = sec_events[event]
+            row["filings"] = [f["accession"]] + [m["accession"] for m in f["merged"]]
         for window in windows:
             result = event_returns(stock_close, etf_close, event, window)
             if isinstance(result, str):
