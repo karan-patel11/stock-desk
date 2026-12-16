@@ -7,10 +7,10 @@ at the end of every session.
 
 | | |
 |---|---|
-| Branch | `doji/main` (pushed to `origin/doji/main` up to `454d393`; later commits are local until Karan approves a push) |
+| Branch | `doji/main` (pushed to `origin/doji/main` up to `3f962a4`; later commits are local until Karan approves a push) |
 | Phases done | **B0** branch, docs, engine draft, `doji` alias · **B1** event log and run store · **B2** trust layer v2 · **B3** connectors · **B4** adapters, connect, doctor |
 | Current phase | **B5 · Controller: at the gate, waiting for Karan's go-ahead.** B6 not started |
-| Tests | **942 passed**, offline, `python -m pytest -q` (about 30 s) |
+| Tests | **981 passed**, offline, `python -m pytest -q` (about 30 s) |
 | Last code commit | `doji run`: start, --resume and --replay (see `git log`) |
 
 Phase gates, as measured:
@@ -72,6 +72,14 @@ All 7 connectors in parallel, as a run does, in a scratch home (nothing committe
 So: warm, every connector ≤ 3.4 s; cold, ≤ 6.1 s except first deep-history fetches (JPM). **Proposed budget 20 s**
 (A31): every warm run and every ordinary cold run fits with headroom; a first-ever deep fetch is reported partial
 and finishes in the background, so the next run is warm. `doji run --fetch-budget S` overrides it.
+
+**GDELT reliability test, running (Karan, 16 Dec):** `scripts/gdelt_reliability.py`, a detached job (own
+session, `caffeinate -i`), 100 artlist trials for AAPL every 15 min from 16 Dec 19:14 UTC to about 17 Dec 19:59 UTC.
+One request per trial as a run sends it, no cache, no retries (there is no refusal marker in the code to disable).
+Output: `live/gdelt-aapl-20261216-1414/` (git-ignored): `trials.jsonl`, and `report.md` written when the job ends
+(`python scripts/gdelt_reliability.py status|report live/gdelt-aapl-20261216-1414`). The "useful" rule (one headline
+naming the company) is lenient: trial 1 counted as useful on one Apple TV headline among 19 unrelated ones;
+every headline is logged, so the split can be recounted.
 
 Found on the way (not fixed, outside B5):
 - **GDELT answered 429 to every news request** (AAPL, NKE, MSFT, cold and warm), each failing after 12–15 s of
@@ -161,10 +169,11 @@ Carried over:
 ## What the next session does first
 
 1. Read `CLAUDE.md`, this file, then `docs/BUILD_PLAN.md` § B6.
-2. Run `python -m pytest -q` and confirm **942 passed** before changing anything. One B3 test,
+2. Run `python -m pytest -q` and confirm **981 passed** before changing anything. One B3 test,
    `test_sec_requests_stay_under_ten_per_second_across_threads`, can fail when the machine is busy (its smallest-gap
    check measures thread wake-up, not the pacer; the 10-per-second check itself always held): run it again alone.
-3. Wait for Karan on A30–A32 and the 20 s budget, then start B6 once he says go.
+3. If the GDELT test (above) has ended, read its `report.md` and record the numbers in `docs/BACKEND.md`
+   (Measured). Wait for Karan on A30–A32 and the 20 s budget, then start B6 once he says go.
 4. Worth doing when a key or sign-in is at hand, and only with Karan's OK (it spends his usage): one live
    `doji run NKE --adapter claude-code --model sonnet`, to see whether a real model follows the reply formats, and
    one live `doji connect` without `--offline`.
