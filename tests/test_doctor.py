@@ -164,8 +164,57 @@ def test_unreachable_sec_is_fail(claude, ready_home, network, monkeypatch, capsy
 def test_human_output_has_one_line_per_check(claude, ready_home, capsys):
     assert cli.main(["doctor", "--offline"]) == 0
     lines = [l for l in capsys.readouterr().out.splitlines() if l[:4] in ("PASS", "WARN", "FAIL")]
-    assert len(lines) == 8
+    assert len(lines) == 9   # 8 setup checks plus the credential scan
 
 
 def test_bad_flag_exits_1(capsys):
     assert doctor.main(["--nope"]) == 1
+
+
+# ---------------- credential leak scan (CLAUDE.md rule 4) ----------------
+
+FAKE_SLACK = "xoxb-" + "1234567890-abcdefghijklmnop"   # built here so this file holds no token-shaped literal
+FAKE_KEY = "sk-ant-" + "api03-abcdefghijklmnopqrstuvwxyz"
+
+
+@pytest.mark.parametrize("filename, line, kind", [
+    ("config.env", f"SLACK_BOT_TOKEN={FAKE_SLACK}", "Slack token"),
+    ("config.env", f"export ANTHROPIC_API_KEY='{FAKE_KEY}'", "Anthropic key"),
+    ("config.env", "MY_SERVICE_PASSWORD=hunter2hunter2", "MY_SERVICE_PASSWORD set to a value"),
+    ("config/peers.json", f'{{"note": "{FAKE_SLACK}"}}', "Slack token"),
+    ("portfolio.json", '{"k": "AKIA' + "ABCDEFGHIJKLMNOP" + '"}', "AWS access key"),
+])
+def test_a_credential_in_a_doji_file_fails_and_is_never_shown(ready_home, filename, line, kind, capsys):
+    path = common.home() / filename
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"# a comment\nSEC_USER_AGENT=DOJI test@stockdesk.test\n{line}\n")
+    check = doctor.check_credentials()
+    assert check.status == "FAIL" and f"{path}:3: {kind}" in check.detail
+    for secret in (FAKE_SLACK, FAKE_KEY, "hunter2hunter2", "ABCDEFGHIJKLMNOP"):
+        assert secret not in check.detail + check.fix
+    assert doctor.main(["--offline"]) == 1
+    out = capsys.readouterr().out
+    assert "credentials" in out and FAKE_SLACK not in out and FAKE_KEY not in out
+
+
+@pytest.mark.parametrize("line", [
+    "# SLACK_BOT_TOKEN=",                       # documented, empty
+    "SLACK_BOT_TOKEN=",                         # empty
+    "SLACK_BOT_TOKEN=<your xoxb token>",        # placeholder
+    "SEC_USER_AGENT=DOJI someone@stockdesk.test",
+    "SLACK_CHANNEL_ID=C0123456789",
+])
+def test_settings_and_placeholders_pass(ready_home, line):
+    (common.home() / "config.env").write_text(line + "\n")
+    assert doctor.check_credentials().status == "PASS"
+
+
+def test_the_repo_checkout_itself_is_clean():
+    """This source checkout's scripts, bundled data and env files hold no credential."""
+    files = doctor.leak_files()
+    assert any(p.name == "slack-up.sh" for p in files) and any(p.name == "narrator.py" for p in files)
+    assert [f for p in files for f in doctor.leak_findings(p)] == []
+
+
+def test_the_leak_check_runs_offline(claude, ready_home, capsys):
+    assert "credentials" in [c.name for c in doctor.run_checks(offline=True)]

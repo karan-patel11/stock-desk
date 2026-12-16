@@ -15,7 +15,8 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import asdict, dataclass
-from typing import Sequence
+from pathlib import Path
+from typing import Iterable, Sequence
 
 from . import __version__, common, locate
 
@@ -40,6 +41,80 @@ class Check:
     status: str  # PASS | WARN | FAIL
     detail: str
     fix: str = ""
+
+
+# Credential shapes (CLAUDE.md rule 4): a DOJI file must never hold one. Reported by file, line and kind, never value.
+LEAK_SHAPES = (
+    ("Slack token", re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}")),
+    ("Anthropic key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{8,}")),
+    ("OpenAI-style key", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_\-]{16,}")),
+    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_\-]{20,}")),
+    ("GitHub token", re.compile(r"\b(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}")),
+    ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+)
+SECRET_ASSIGNMENT = re.compile(
+    r"^\s*(?:export\s+)?(?P<name>[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD))\s*=\s*['\"]?(?P<value>[^'\"\s#]{8,})")
+PLACEHOLDER = re.compile(r"<|\.\.\.|your|example|changeme|placeholder|not-a-real|xxxx|\$\{?[A-Z_]", re.IGNORECASE)
+LEAK_MAX_BYTES = 2_000_000
+LEAK_FILE_GLOBS = ("config.env", ".env", ".env.*", "*.env", "config/*", "portfolio.json")
+LEAK_CHECKOUT_GLOBS = ("config.env", ".env", ".env.*", "config.env.example", "scripts/*", "src/stockdesk/data/*/*",
+                       "tools/*")
+
+
+def _checkout() -> Path | None:
+    """The source checkout this package runs from, if any (a pip install from PyPI has none)."""
+    root = Path(__file__).resolve().parents[2]
+    return root if (root / "pyproject.toml").is_file() and (root / "src" / "stockdesk").is_dir() else None
+
+
+def leak_files() -> list[Path]:
+    """DOJI's own files that could ever hold a setting: the home's config, the pointer config, the portfolio, and in
+    a source checkout its scripts, bundled data and env files. Tests are left out (they carry labelled fakes)."""
+    roots: list[tuple[Path, Iterable[str]]] = []
+    try:
+        roots.append((common.home(), LEAK_FILE_GLOBS))
+    except common.ToolError:
+        pass
+    roots.append((common.default_home(), LEAK_FILE_GLOBS))
+    checkout = _checkout()
+    if checkout is not None:
+        roots.append((checkout, LEAK_CHECKOUT_GLOBS))
+    seen: dict[Path, None] = {}
+    for root, globs in roots:
+        for pattern in globs:
+            for path in sorted(root.glob(pattern)):
+                if path.is_file() and path.stat().st_size <= LEAK_MAX_BYTES:
+                    seen.setdefault(path.resolve(), None)
+    return list(seen)
+
+
+def leak_findings(path: Path) -> list[str]:
+    """'<file>:<line>: <kind>' for every credential-shaped value in the file. The value itself is never returned."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
+    found = []
+    env_style = path.suffix in ("", ".env", ".sh", ".example") or path.name.startswith(".env")
+    for number, line in enumerate(text.splitlines(), 1):
+        kinds = [kind for kind, shape in LEAK_SHAPES if shape.search(line) and not PLACEHOLDER.search(line)]
+        assignment = SECRET_ASSIGNMENT.match(line) if env_style else None   # KEY=value lines: env files only
+        if assignment and not PLACEHOLDER.search(assignment.group("value")):
+            kinds.append(f"{assignment.group('name').upper()} set to a value")
+        found += [f"{path}:{number}: {kind}" for kind in dict.fromkeys(kinds)]
+    return found
+
+
+def check_credentials() -> Check:
+    files = leak_files()
+    findings = [f for path in files for f in leak_findings(path)]
+    if findings:
+        shown = "; ".join(findings[:5]) + (f"; and {len(findings) - 5} more" if len(findings) > 5 else "")
+        return Check("credentials", "FAIL", f"credential-shaped value in a DOJI file: {shown}",
+                     "remove the value from the file; keep it in your Keychain or password manager and pass it as an "
+                     "env var (for Slack: scripts/slack-up.sh). DOJI never reads credentials from files.")
+    return Check("credentials", "PASS", f"no credential-shaped value in {len(files)} DOJI files")
 
 
 def check_python() -> Check:
@@ -194,6 +269,7 @@ def run_checks(offline: bool) -> list[Check]:
                 checks.append(Check(probe.__name__.replace("check_", ""), "FAIL", f"{type(exc).__name__}: {exc}",
                                     "run the matching stockdesk tool to see the full error"))
     checks.append(check_bundled_data())
+    checks.append(check_credentials())
     return checks
 
 
