@@ -31,7 +31,9 @@ try:  # POSIX file locks keep request pacing correct across separate tool proces
 except ImportError:  # pragma: no cover - Windows: pacing falls back to this process only
     fcntl = None  # type: ignore[assignment]
 
-ERROR_CODES = ("no_data", "source_unavailable", "bad_input", "rate_limited")
+# bad_output: engine only (stockdesk.engine), a model reply that failed a schema or trust check. CLI tools never
+# return it, so their JSON contract keeps the first four codes.
+ERROR_CODES = ("no_data", "source_unavailable", "bad_input", "rate_limited", "bad_output")
 EVIDENCE_FIELDS = (
     "id", "run", "tool", "fact", "value", "unit", "period",
     "derived_from", "source", "source_tier", "url", "locator", "retrieved_at",

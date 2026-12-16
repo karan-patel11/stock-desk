@@ -88,6 +88,8 @@ conflicts, to be resolved in the phase that touches them:
 - "Packaging" (pipx from git, no GUI) is superseded by P8 (downloadable desktop app); pipx stays the dev install.
 - "Not built: percentage confidence scores" and the confidence rules here are the v1 rules; confidence v2 (A4,
   CONTEXT §7) replaces them in B2.
+- Rule 9 (CLI error codes): B0 adds `bad_output` to `common.ERROR_CODES` for the engine only (a model reply that
+  failed a schema or trust check; the engine draft already raised it). CLI tools still return only the four codes.
 - **OPEN, ask Karan:** `CLAUDE.md` rule 4 says no credential is ever stored in a file. `stockdesk init` writes
   `~/.stockdesk/config.env` with `SEC_USER_AGENT` (not a credential), but `scripts/narrator.py` reads
   `SLACK_BOT_TOKEN` from that same file (`config.env.example` documents it). Not changed in B0. (The "`.env` is no
