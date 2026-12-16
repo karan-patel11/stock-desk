@@ -284,10 +284,11 @@ the table, with XOM reported separately as "thin ledger after CIK change", witho
 The 7 Nov runs exist only on this disk (`evidence/` is git-ignored). Never commit `evidence/` or `~/.stockdesk/` to any
 repo. SHA-256 of the backup made on 24 Nov 2026:
 `4037bff169d8481932288a10041bb2f152fcffba5bed5af351842fdd1b3bfe87`. To copy it to a second location you choose (an
-external drive, for example) and check it, set DEST first:
+external drive, for example) and check it, set SRC and DEST first:
 
 ```bash
-DEST="/Volumes/YOUR-DRIVE/stock-desk-backup"; mkdir -p "$DEST" && cp ~/Downloads/stock-desk-evidence-backup-2026-11-24.tar.gz "$DEST"/ && shasum -a 256 ~/Downloads/stock-desk-evidence-backup-2026-11-24.tar.gz "$DEST"/stock-desk-evidence-backup-2026-11-24.tar.gz
+SRC="/path/to/stock-desk-evidence-backup-2026-11-24.tar.gz"   # where the backup is on your machine
+DEST="/Volumes/YOUR-DRIVE/stock-desk-backup"; mkdir -p "$DEST" && cp "$SRC" "$DEST"/ && shasum -a 256 "$SRC" "$DEST"/stock-desk-evidence-backup-2026-11-24.tar.gz
 ```
 
 Both lines must show the hash above.
