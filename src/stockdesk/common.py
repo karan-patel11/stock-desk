@@ -345,6 +345,116 @@ def _next_candidate(run_dir: Path) -> int:
     return max(numbers, default=0) + 1
 
 
+
+# --------------------------------------------------------------------------
+# Fetch-budget seal (B5). A connector still running when the fetch budget ends keeps running, to fill the cache, but
+# nothing it writes afterwards may reach the run: the controller seals its thread, and from then on that thread's
+# ledger reads and writes go to a private copy of the ledger (deleted when the connector ends). Writers on other
+# threads are untouched. A seal waits for writes in progress, so an entry is either in the run's ledger before the
+# seal (and reported as partial) or in the private copy (never used).
+# --------------------------------------------------------------------------
+
+class _SealGate:
+    """Many concurrent writers, or one seal: a seal waits for writes in progress and holds new ones back."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._writers = 0
+        self._sealing = 0
+
+    def write(self):
+        gate = self
+
+        class _Write:
+            def __enter__(self_inner):
+                with gate._cond:
+                    while gate._sealing:
+                        gate._cond.wait()
+                    gate._writers += 1
+
+            def __exit__(self_inner, *exc):
+                with gate._cond:
+                    gate._writers -= 1
+                    gate._cond.notify_all()
+        return _Write()
+
+    def seal(self):
+        gate = self
+
+        class _Seal:
+            def __enter__(self_inner):
+                with gate._cond:
+                    gate._sealing += 1
+                    while gate._writers:
+                        gate._cond.wait()
+
+            def __exit__(self_inner, *exc):
+                with gate._cond:
+                    gate._sealing -= 1
+                    gate._cond.notify_all()
+        return _Seal()
+
+
+_GATE = _SealGate()
+_REDIRECT: dict[tuple[int, str], Path] = {}     # (thread ident, run) -> private ledger copy
+_TAPS: dict[tuple[int, str], list[str]] = {}    # (thread ident, run) -> IDs written to the run's ledger
+
+
+def _run_dir(run: str) -> Path:
+    return _REDIRECT.get((threading.get_ident(), run)) or evidence_root() / run
+
+
+@dataclass
+class LedgerTap:
+    """The IDs one connector thread wrote to a run's ledger (see ledger_tap)."""
+    run: str
+    thread: int
+    shadow: Path | None = None
+
+    @property
+    def ids(self) -> list[str]:
+        return list(_TAPS.get((self.thread, self.run), []))
+
+
+class ledger_tap:
+    """Context manager for a connector thread: records the IDs it writes to `run`, and on exit drops the thread's
+    private ledger copy if it was sealed."""
+
+    def __init__(self, run: str):
+        self.tap = LedgerTap(run, threading.get_ident())
+
+    def __enter__(self) -> LedgerTap:
+        _TAPS[(self.tap.thread, self.tap.run)] = []
+        return self.tap
+
+    def __exit__(self, *exc: Any) -> None:
+        key = (self.tap.thread, self.tap.run)
+        with _GATE.seal():
+            _TAPS.pop(key, None)
+            shadow = _REDIRECT.pop(key, None)
+        if shadow is not None:
+            import shutil
+            shutil.rmtree(shadow, ignore_errors=True)
+
+
+def seal_tap(tap: LedgerTap) -> list[str]:
+    """Seal a connector thread (called from another thread): return the IDs it wrote to the run's ledger so far, and
+    send everything it writes or reads from now on to a private copy of the ledger."""
+    key = (tap.thread, tap.run)
+    with _GATE.seal():
+        if key in _REDIRECT:
+            return list(_TAPS.get(key, []))
+        root = cache_root() / "late"
+        root.mkdir(parents=True, exist_ok=True)
+        shadow = Path(tempfile.mkdtemp(prefix=f"{tap.run}-", dir=root))
+        source = evidence_root() / tap.run
+        for path in source.glob("E*.json"):
+            (shadow / path.name).write_bytes(path.read_bytes())
+        _REDIRECT[key] = shadow
+        tap.shadow = shadow
+        return list(_TAPS.get(key, []))
+
+
 def write_evidence(
     run: str,
     *,
@@ -375,7 +485,16 @@ def write_evidence(
     IDs are claimed with os.link (fails if the target exists), so analysts running
     tools at the same moment never overwrite each other and never read a half-written file.
     """
-    run_dir = evidence_root() / run
+    with _GATE.write():
+        return _write_evidence(run, tool=tool, fact=fact, value=value, unit=unit, period=period, source=source,
+                               url=url, locator=locator, derived_from=derived_from, retrieved_at=retrieved_at,
+                               source_tier=source_tier, available_at=available_at)
+
+
+def _write_evidence(run: str, *, tool: str, fact: str, value: Any, unit: str, period: str, source: str, url: str,
+                    locator: str, derived_from: Iterable[str] | None, retrieved_at: str | None,
+                    source_tier: str | None, available_at: str | None) -> dict[str, Any]:
+    run_dir = _run_dir(run)
     if not run_dir.is_dir():
         raise ToolError("bad_input", f"run {run} not found under evidence/")
     value = plain(value)
@@ -445,6 +564,9 @@ def write_evidence(
                 os.unlink(tmp)
             except FileNotFoundError:
                 pass
+        key = (threading.get_ident(), run)
+        if key in _TAPS and key not in _REDIRECT:
+            _TAPS[key].append(evidence_id)
         return entry
 
 
@@ -459,14 +581,14 @@ def weakest_tier(tiers: Iterable[str]) -> str:
 def read_evidence(run: str, evidence_id: str) -> dict[str, Any] | None:
     if not EVIDENCE_ID_RE.match(evidence_id or ""):
         return None
-    path = evidence_root() / run / f"{evidence_id}.json"
+    path = _run_dir(run) / f"{evidence_id}.json"
     if not path.is_file():
         return None
     return json.loads(path.read_text(encoding="utf-8"))
 
 
 def list_evidence(run: str) -> list[dict[str, Any]]:
-    run_dir = evidence_root() / run
+    run_dir = _run_dir(run)
     entries = []
     for path in run_dir.glob("E*.json"):
         match = re.fullmatch(r"E(\d+)\.json", path.name)

@@ -5,12 +5,17 @@ Every connector is a tool module with main(argv) -> (run, evidence_ids, data). I
 status: no_data -> "no_data", any other code -> "failed", with the code first in `detail`. An unexpected exception
 is "failed" with "source_unavailable: internal error ..." (fail closed: never partial data shown as complete).
 
+The fetch phase has a time budget (fetch_within, Karan 16 Dec). A connector still running when it ends is reported as
+"partial" with the entries it had written by then. It keeps running on its own thread to fill the cache, but its
+thread is sealed (common.seal_tap): nothing it writes afterwards reaches the run, and the run never waits for it.
+
 Rate limits hold across threads and processes: SEC and GDELT requests are paced per host by common._pace (a
 locked timestamp file), and Yahoo calls are serialised by common._YAHOO_LOCK.
 """
 from __future__ import annotations
 
 import importlib
+import queue
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -34,19 +39,25 @@ CONNECTORS: dict[str, Connector] = {c.name: c for c in (
     Connector("fund", "fund", lambda t: [t, "--quarters", "12"], "SEC companyfacts + submissions"),
     Connector("tech", "tech", lambda t: [t, "--lookback", "2y"], "Yahoo via yfinance"),
     Connector("news", "news", lambda t: ["--ticker", t, "--days", "90"], "GDELT DOC 2.0"),
-    Connector("move", "move", lambda t: [t], "SEC 8-K + Yahoo"),
+    Connector("move", "move", lambda t: [t, "--sessions", "60"], "SEC 8-K + Yahoo"),   # about news's 90 days
     Connector("precedent", "precedent", lambda t: [t, "--from-8k"], "SEC 8-K item 2.02 + Yahoo"),
     Connector("deals", "deals", lambda t: [t], "SEC 13D/13G + 8-K 1.01/2.01"),
     Connector("filings", "filings", lambda t: [t], "SEC 10-K primary document"),
 )}
 DEFAULT = tuple(CONNECTORS)
+# Fetch budget, proposed from measured timings (live, 16 Dec, AAPL JPM NKE MSFT XOM, all 7 connectors in parallel):
+# warm cache, every connector at most 3.4 s; cold cache, at most 6.1 s except a first deep-history fetch (JPM
+# precedent 23.9 s, JPM deals 45.3 s) and GDELT answering 429 (news failed after 12-15 s). 20 s covers every warm run
+# and every ordinary cold one with headroom; only a first-ever deep fetch is cut short, and it finishes in the
+# background so the next run is warm.
+FETCH_BUDGET_S = 20.0
 CHUNK_BUDGET = events.MAX_PAYLOAD - 1500   # room for connector, status, detail and ms around the entries
 
 
 @dataclass
 class Result:
     connector: str
-    status: str            # ok | no_data | failed
+    status: str            # ok | no_data | failed | partial
     ids: list[str]
     detail: str | None
     ms: float
@@ -123,3 +134,97 @@ def fetch_all(log: events.EventLog, run: str, ticker: str, names: tuple[str, ...
                     log.append(run, "fetch_done", "controller", payload)
             results[result.connector] = result
     return results
+
+
+@dataclass
+class Fetch:
+    """What fetch_within returns: results by connector, and the threads of connectors still running (partial)."""
+    results: dict[str, Result]
+    background: list[threading.Thread]
+    ms: float
+
+
+def partial_detail(budget_s: float, n: int) -> str:
+    return (f"fetch budget {budget_s:g} s reached; {n} entr{'y' if n == 1 else 'ies'} written by then; still fetching "
+            "in the background to fill the cache (nothing it finds later is used in this run)")
+
+
+def fetch_within(run: str, ticker: str, names: tuple[str, ...] | list[str] = DEFAULT,
+                 budget_s: float = FETCH_BUDGET_S,
+                 report: Callable[[Result], None] | None = None) -> Fetch:
+    """Run the connectors in parallel, each on its own daemon thread, for at most budget_s seconds.
+
+    `report(result)` is called on this thread as each connector finishes (in finishing order), then, when the
+    budget ends, once per connector still running, with status "partial" and the IDs it wrote to the run's ledger
+    by then. Those connectors are sealed and keep running: they fill the cache for the next run, and nothing they
+    write reaches this run. Returns at once when every connector has finished."""
+    names = list(dict.fromkeys(names))
+    for name in names:
+        if name not in CONNECTORS:
+            raise ToolError("bad_input", f"unknown connector {name!r} (known: {', '.join(CONNECTORS)})")
+    if not budget_s > 0:
+        raise ToolError("bad_input", "the fetch budget must be a positive number of seconds")
+    done: queue.Queue[Result] = queue.Queue()
+    lock = threading.Lock()
+    claimed: set[str] = set()
+    taps: dict[str, common.LedgerTap] = {}
+    tapped = threading.Condition(lock)
+    t0 = time.perf_counter()
+
+    def work(name: str) -> None:
+        with common.ledger_tap(run) as tap:
+            with tapped:
+                taps[name] = tap
+                tapped.notify_all()
+            result = run_one(run, ticker, name)
+            with lock:
+                if name not in claimed:
+                    claimed.add(name)
+                    done.put(result)
+                    return
+        common.log(f"{name}: finished in the background after {result.ms / 1000:.1f} s ({result.status}); "
+                   f"cache filled, run {run} not changed")
+
+    threads = {name: threading.Thread(target=work, args=(name,), name=f"connector-{name}", daemon=True)
+               for name in names}
+    for thread in threads.values():
+        thread.start()
+    with tapped:   # every thread has its tap before the clock can run out
+        tapped.wait_for(lambda: len(taps) == len(names))
+    results: dict[str, Result] = {}
+    deadline = t0 + budget_s
+    while len(results) < len(names):
+        remaining = deadline - time.perf_counter()
+        if remaining <= 0:
+            break
+        try:
+            result = done.get(timeout=remaining)
+        except queue.Empty:
+            break
+        results[result.connector] = result
+        if report:
+            report(result)
+    while not done.empty():   # finished in the last instant: still in time
+        result = done.get()
+        results[result.connector] = result
+        if report:
+            report(result)
+    background = []
+    for name in names:
+        if name in results:
+            continue
+        with lock:
+            if name in claimed:   # finished between the loop and here: it is in the queue
+                result = None
+            else:
+                claimed.add(name)
+                ids = common.seal_tap(taps[name])
+                result = Result(name, "partial", ids, partial_detail(budget_s, len(ids)),
+                                round((time.perf_counter() - t0) * 1000, 1))
+                background.append(threads[name])
+        if result is None:
+            result = done.get()
+        results[result.connector] = result
+        if report:
+            report(result)
+    return Fetch(results, background, round((time.perf_counter() - t0) * 1000, 1))

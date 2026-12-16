@@ -76,7 +76,7 @@ created → fetching → round1 → verify1 → round2 → verify2 → verdict �
 side states: paused_user · paused_rate_limited · failed · aborted
 ```
 1. **Start:** you give a ticker and a goal. Code validates the ticker (SEC ticker map), creates run id `r-YYYYMMDD-NN` and writes `run_started` **before** replying (first event under 200 ms).
-2. **Fetch (code, in parallel):** fundamentals, prices and technicals, news, the news gate (`move`) and precedents from 8-K filings. Every fact becomes an evidence entry with a source, tier, period and `available_at`.
+2. **Fetch (code, in parallel):** fundamentals, prices and technicals, news, the news gate (`move`) and precedents from 8-K filings. Every fact becomes an evidence entry with a source, tier, period and `available_at`. **Time budget (A31, 20 s proposed):** a connector still running at the end is reported `partial` with what it has, keeps filling the cache in the background, and never blocks the run; nothing it finds later enters the run. The run's as-of time is the end of the fetch phase.
 3. **Round 1 (three AI calls in parallel):** Theo, Iris and Remy each get only their own bundle. Each replies with **typed claims** (fact / event / analysis; C1) plus a stance per horizon. Code renders their prose.
 4. **Verify (Jev, code):** every fact claim must match its cited entry on value, fact family **and** period. Undeclared numbers fail. Advice words fail. Each failing analyst gets **one** repair call.
 5. **Cross-checks:** Remy's news against filings and the price move (section 4).

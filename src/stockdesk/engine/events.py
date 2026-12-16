@@ -96,7 +96,7 @@ ADVICE_SCAN_KEYS = ("checked", "matches")
 GOALS = ("short", "medium", "long", "all")
 HORIZONS = ("short", "medium", "long")
 CAP_KEYS = ("calls", "core", "repair", "verdict_retry", "rounds", "human")
-FETCH_STATUS = ("ok", "no_data", "failed")
+FETCH_STATUS = ("ok", "no_data", "failed", "partial")   # partial: the fetch budget ended first (B5)
 STEPS = ("round1", "repair", "round2", "verdict", "human")
 ROUNDS = (1, 2, "human")
 ANALYST_STANCES = ("bullish", "bearish", "neutral", "no_data")
@@ -612,26 +612,36 @@ class EventLog:
 
     # ---- events -------------------------------------------------------
     def append(self, run_id: str, type_: str, actor: str, payload: dict[str, Any]) -> dict[str, Any]:
-        actor = validate(type_, actor, payload)
-        body = encode(payload)
+        return self.append_many(run_id, [(type_, actor, payload)])[0]
+
+    def append_many(self, run_id: str, items: list[tuple[str, str, dict[str, Any]]]) -> list[dict[str, Any]]:
+        """Append several events in one transaction: all of them or none (a connector's fetch_done chunks, so a
+        crash never leaves half a result in the log)."""
+        rows = [(type_, validate(type_, actor, payload), encode(payload)) for type_, actor, payload in items]
+        out = []
         with self._write() as conn:
             if conn.execute("SELECT 1 FROM runs WHERE run_id = ?", (run_id,)).fetchone() is None:
                 raise ToolError("bad_input", f"run {run_id} not found")
             last = conn.execute("SELECT seq, type FROM events WHERE run_id = ? ORDER BY seq DESC LIMIT 1",
                                 (run_id,)).fetchone()
-            if last is None and type_ != "run_started":
-                raise ToolError("bad_input", f"run {run_id}: the first event must be run_started")
-            if last is not None:
-                if last["type"] in TERMINAL:
-                    raise ToolError("bad_input", f"run {run_id} is closed; no events after {last['type']}")
-                if type_ == "run_started":
-                    raise ToolError("bad_input", f"run {run_id} has already started")
-            seq = (last["seq"] if last else 0) + 1
-            ts = common.utc_iso()
-            conn.execute("INSERT INTO events (run_id, seq, ts, type, actor, payload) VALUES (?,?,?,?,?,?)",
-                         (run_id, seq, ts, type_, actor, body))
-        # What readers get: the stored payload, so a replay is byte-identical to the live stream.
-        return {"seq": seq, "run_id": run_id, "ts": ts, "type": type_, "actor": actor, "payload": json.loads(body)}
+            seq, last_type = (last["seq"], last["type"]) if last else (0, None)
+            for type_, actor, body in rows:
+                if last_type is None and type_ != "run_started":
+                    raise ToolError("bad_input", f"run {run_id}: the first event must be run_started")
+                if last_type is not None:
+                    if last_type in TERMINAL:
+                        raise ToolError("bad_input", f"run {run_id} is closed; no events after {last_type}")
+                    if type_ == "run_started":
+                        raise ToolError("bad_input", f"run {run_id} has already started")
+                seq += 1
+                ts = common.utc_iso()
+                conn.execute("INSERT INTO events (run_id, seq, ts, type, actor, payload) VALUES (?,?,?,?,?,?)",
+                             (run_id, seq, ts, type_, actor, body))
+                last_type = type_
+                # What readers get: the stored payload, so a replay is byte-identical to the live stream.
+                out.append({"seq": seq, "run_id": run_id, "ts": ts, "type": type_, "actor": actor,
+                            "payload": json.loads(body)})
+        return out
 
     def events(self, run_id: str, after: int = 0) -> list[dict[str, Any]]:
         with self._conn() as conn:
